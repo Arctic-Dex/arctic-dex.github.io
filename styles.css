@@ -18,12 +18,14 @@
 
 body {
   margin: 0;
-  font-family: Arial, sans-serif;
+  font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
   background:
-    radial-gradient(circle at top, rgba(88, 101, 242, 0.2), transparent 38%),
+    radial-gradient(circle at top, rgba(88, 101, 242, 0.22), transparent 42%),
     var(--bg);
   color: var(--text);
   min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
 }
 
 .page {
@@ -325,6 +327,11 @@ code, .code-block {
   background: var(--panel-2);
   border-radius: 16px;
   padding: 18px;
+  transition: transform .15s ease, border-color .15s ease;
+}
+.game-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent-2);
 }
 
 .toolbar {
@@ -524,5 +531,17 @@ code, .code-block {
 
   .verify-header {
     flex-direction: column;
+  }
+
+  .games-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .card {
+    padding: 18px;
+  }
+
+  h1 {
+    font-size: 24px;
   }
 }
