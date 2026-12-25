@@ -16,6 +16,11 @@ if not exist "%~dp0icon.ico" (
 )
 echo Building with %CSC% ...
 "%CSC%" /nologo /target:winexe /optimize+ /win32icon:"%~dp0icon.ico" /resource:"%~dp0ArcticJoiner.cs",ArcticJoiner.cs "/out:%~dp0ArcticJoiner.exe" /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll "%~dp0ArcticJoiner.cs"
+if errorlevel 1 (
+  echo ERROR: build failed - see the messages above. Close ArcticJoiner if it is running.
+  pause
+  exit /b 1
+)
 if not exist "%~dp0ArcticJoiner.exe" (
   echo ERROR: build failed - see the messages above.
   pause

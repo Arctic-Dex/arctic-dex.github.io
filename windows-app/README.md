@@ -101,7 +101,7 @@ build through `ArcticJoiner.csproj`.
   with player counts - join any, or join the emptiest. It shows the game name in
   the title and can auto-refresh every 30 seconds.
 - **Live server stats:** a small always-on-top window with the server you are
-  in - player count, region, ping, latency, FPS, server and place ids - refreshed
+  in - player count, region, ping, FPS, server and place ids - refreshed
   every 15 seconds. It reads the server from your Roblox log automatically and
   re-reads it if you hop outside the app. Toggle it with the "Live server stats"
   checkbox in the main window (or the tray menu). Note: it floats above Roblox

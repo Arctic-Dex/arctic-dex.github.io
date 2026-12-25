@@ -1,5 +1,17 @@
 [
   {
+    "date": "2026-12-25",
+    "title": "Bug fixes for the site and Windows app (app v2.10.7)",
+    "items": [
+      "Windows app: fixed a compile error that broke install and self-update.",
+      "Windows app: Force quit no longer triggers auto-rejoin, and live stats follow server hops.",
+      "Private Servers page loads again instead of crashing on start.",
+      "User Sniper now matches the target's own avatar instead of reporting any server.",
+      "Servers page: Refresh works, and auto-join stops watching after it joins.",
+      "Fixed leftover values being mixed into new join links, and hardened community post links and admin publishing."
+    ]
+  },
+  {
     "date": "2026-10-03",
     "title": "Small site fixes: Discord errors, server refresh, sniper watch, status announcements",
     "items": [

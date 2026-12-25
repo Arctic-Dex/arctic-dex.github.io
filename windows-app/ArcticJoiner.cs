@@ -33,9 +33,6 @@ namespace ArcticJoiner
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
-            var settings = Settings.Load();
-            var form = new JoinerForm(settings);
-
             // If a link was passed on the command line, join instantly.
             // Single instance: a second launch forwards its link to the running
             // instance through a queue file and exits immediately.
@@ -70,6 +67,9 @@ namespace ArcticJoiner
                 return;
             }
 
+            var settings = Settings.Load();
+            var form = new JoinerForm(settings);
+
             if (args != null && args.Length > 0)
             {
                 string joined = string.Join(" ", args);
@@ -80,6 +80,7 @@ namespace ArcticJoiner
             }
 
             Application.Run(form);
+            GC.KeepAlive(mutex);
         }
     }
 
@@ -250,6 +251,7 @@ namespace ArcticJoiner
         private const int WM_HOTKEY = 0x0312;
         private const int HOTKEY_ID = 1;
         private const int HOTKEY_ID2 = 2; // extract-link keybind (Delete)
+        private bool _hotkeyFailed;
         private string _lastAutoJoined = "";
         private string _lastJoinLink = "";
         private string _lastJoinPlaceId = null;
@@ -307,10 +309,9 @@ namespace ArcticJoiner
             // Resolve game names for existing history entries in the background.
             foreach (string entry in _history)
             {
-                var match = System.Text.RegularExpressions.Regex.Match(entry, "placeId=(\\d+)");
-                if (!match.Success) continue;
+                string placeId = PlaceIdOf(entry);
+                if (placeId == null) continue;
                 string copy = entry;
-                string placeId = match.Groups[1].Value;
                 System.Threading.Tasks.Task.Run((Action)(() =>
                 {
                     string name = FetchGameName(placeId);
@@ -607,6 +608,7 @@ namespace ArcticJoiner
                 ForeColor = SystemColors.GrayText
             };
 
+            _rejoinCheck = new CheckBox
             {
                 Text = "Auto-rejoin if Roblox closes or crashes",
                 Checked = _settings.AutoRejoin,
@@ -728,6 +730,20 @@ namespace ArcticJoiner
             RegisterArcticProtocol();
         }
 
+        private static bool IsOwnRobloxHandler()
+        {
+            try
+            {
+                using (var key = Microsoft.Win32.Registry.ClassesRoot.OpenSubKey("roblox\\shell\\open\\command"))
+                {
+                    string command = key == null ? null : key.GetValue("") as string;
+                    return command != null &&
+                        command.IndexOf(Application.ExecutablePath, StringComparison.OrdinalIgnoreCase) >= 0;
+                }
+            }
+            catch { return false; }
+        }
+
         private static void RegisterArcticProtocol()
         {
             try
@@ -762,8 +778,7 @@ namespace ArcticJoiner
                     try { File.Delete(path); } catch { }
                     if (link.Length > 0)
                     {
-                        Show();
-                        Activate();
+                        ShowWindow();
                         TryJoin(link, closeAfter: false);
                     }
                 }
@@ -782,6 +797,13 @@ namespace ArcticJoiner
                         "ArcticJoiner"),
                     "incoming-link.txt")
             };
+        }
+
+        private void ShowWindow()
+        {
+            Show();
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Activate();
         }
 
         private void SaveTopMost(bool value)
@@ -826,9 +848,12 @@ namespace ArcticJoiner
             // Remember this join for auto-rejoin and the server browser.
             _lastJoinLink = deepLink;
             string joinedPlace = PlaceIdOf(deepLink);
-            if (joinedPlace != null) _lastJoinPlaceId = joinedPlace;
             string joinedServer = GameInstanceIdOf(deepLink);
-            if (joinedServer != null) _lastJoinServerId = joinedServer;
+            if (joinedPlace != null)
+            {
+                _lastJoinPlaceId = joinedPlace;
+                _lastJoinServerId = joinedServer;
+            }
 
             try
             {
@@ -851,6 +876,11 @@ namespace ArcticJoiner
                         UseShellExecute = false
                     });
                     SetStatus("Launched Froststrap with: " + deepLink, false);
+                }
+                else if (IsOwnRobloxHandler())
+                {
+                    SetStatus("Set the Froststrap path in settings - roblox:// links point back to Arctic Joiner.", true);
+                    return false;
                 }
                 else
                 {
@@ -1045,7 +1075,7 @@ namespace ArcticJoiner
             {
                 menu.Items.Add("Clear history", null, (s, e) => ClearHistory());
             }
-            menu.Items.Add("Open Arctic Joiner", null, (s, e) => { Show(); Activate(); });
+            menu.Items.Add("Open Arctic Joiner", null, (s, e) => ShowWindow());
             menu.Items.Add("Live server stats", null, (s, e) => OpenLiveServer());
             menu.Items.Add("Join from clipboard", null, (s, e) => OnHotkey());
             menu.Items.Add("Quit Roblox", null, (s, e) => ForceQuitRoblox());
@@ -1064,8 +1094,7 @@ namespace ArcticJoiner
                 {
                     if (e.Button == MouseButtons.Left)
                     {
-                        Show();
-                        Activate();
+                        ShowWindow();
                         _linkBox.Focus();
                     }
                 };
@@ -1195,6 +1224,20 @@ namespace ArcticJoiner
         private void ApplyHotkey()
         {
             UnregisterHotkey();
+            _hotkeyFailed = false;
+            if (_changeHotkeyButton != null)
+            {
+                _changeHotkeyButton.Text = "Change hotkey (" + HotkeyDescription() + ")...";
+            }
+            if (_changeDeleteKeyButton != null)
+            {
+                _changeDeleteKeyButton.Text = "Change key (" + DeleteDescription() + ")...";
+            }
+            if (_extractLabel != null)
+            {
+                _extractLabel.Text = "Extract key: " + DeleteDescription() +
+                    " - pulls the Roblox link out of copied text, including [text](link) format, and joins it.";
+            }
             // The checkbox simply enables/disables the global hotkey.
             if (!_settings.InstantHotkeyJoin)
             {
@@ -1207,25 +1250,17 @@ namespace ArcticJoiner
             Keys key = ParseKey(_settings.HotkeyKey);
             if (key != Keys.None)
             {
-                RegisterHotKey(Handle, HOTKEY_ID, (uint)_settings.HotkeyMods, (uint)key);
+                if (!RegisterHotKey(Handle, HOTKEY_ID, (uint)_settings.HotkeyMods, (uint)key)) _hotkeyFailed = true;
             }
             Keys key2 = ParseKey(_settings.DeleteKey);
             if (key2 != Keys.None)
             {
-                RegisterHotKey(Handle, HOTKEY_ID2, (uint)_settings.DeleteMods, (uint)key2);
+                if (!RegisterHotKey(Handle, HOTKEY_ID2, (uint)_settings.DeleteMods, (uint)key2)) _hotkeyFailed = true;
             }
             if (_hotkeyLabel != null)
             {
                 _hotkeyLabel.Text = "Global hotkey: " + HotkeyDescription() +
                     " - joins whatever Roblox link is on your clipboard, from anywhere in Windows.";
-            }
-            if (_changeHotkeyButton != null)
-            {
-                _changeHotkeyButton.Text = "Change hotkey (" + HotkeyDescription() + ")...";
-            }
-            if (_changeDeleteKeyButton != null)
-            {
-                _changeDeleteKeyButton.Text = "Change key (" + DeleteDescription() + ")...";
             }
         }
 
@@ -1241,8 +1276,7 @@ namespace ArcticJoiner
             if (string.IsNullOrWhiteSpace(text)) return;
 
             // Always open the window and insert the clipboard text into the box.
-            Show();
-            Activate();
+            ShowWindow();
             string entry = text.Trim();
             _lastAutoJoined = entry;
             _linkBox.Text = entry;
@@ -1302,7 +1336,9 @@ namespace ArcticJoiner
                     _captureHotkey = false;
                     ApplyHotkey();
                     Text = "Arctic Joiner";
-                    SetStatus(label + " set to " + desc + " and saved.", false);
+                    SetStatus(_hotkeyFailed
+                        ? label + " saved, but Windows refused a hotkey - another app may be using it."
+                        : label + " set to " + desc + " and saved.", _hotkeyFailed);
                 }
                 return;
             }
@@ -1625,10 +1661,9 @@ namespace ArcticJoiner
             RenderHistoryItems();
 
             // Resolve a readable game name in the background for this new entry.
-            var match = System.Text.RegularExpressions.Regex.Match(entry, "placeId=(\\d+)");
-            if (match.Success)
+            string placeId = PlaceIdOf(entry);
+            if (placeId != null)
             {
-                string placeId = match.Groups[1].Value;
                 string copy = entry;
                 System.Threading.Tasks.Task.Run((Action)(() =>
                 {
@@ -1696,6 +1731,7 @@ namespace ArcticJoiner
         private void ForceQuitRoblox()
         {
             if (_captureHotkey) return;
+            _rejoinArmed = false; // a deliberate quit must not trigger auto-rejoin
             int killed = KillRunningRoblox();
             SetStatus(killed > 0
                 ? "Roblox closed (" + killed + " process" + (killed == 1 ? "" : "es") + ")."
@@ -1726,8 +1762,8 @@ namespace ArcticJoiner
         {
             string name;
             if (_historyNames.TryGetValue(entry, out name) && !string.IsNullOrWhiteSpace(name)) return name;
-            var m = System.Text.RegularExpressions.Regex.Match(entry ?? "", "placeId=(\\d+)");
-            if (m.Success) return "Place " + m.Groups[1].Value;
+            string place = PlaceIdOf(entry);
+            if (place != null) return "Place " + place;
             var c = System.Text.RegularExpressions.Regex.Match(entry ?? "", "code=([^&]+)");
             if (c.Success) return "a private server";
             return "the previous server";
@@ -1780,6 +1816,8 @@ namespace ArcticJoiner
 
         internal void SetLiveServer(string placeId, string serverId)
         {
+            // A different game without a server id must not keep the old server.
+            if (!string.IsNullOrEmpty(placeId) && placeId != _lastJoinPlaceId) _lastJoinServerId = null;
             if (!string.IsNullOrEmpty(placeId)) _lastJoinPlaceId = placeId;
             if (!string.IsNullOrEmpty(serverId)) _lastJoinServerId = serverId;
         }
@@ -1799,7 +1837,8 @@ namespace ArcticJoiner
                 return;
             }
             if (_liveForm == null || _liveForm.IsDisposed) _liveForm = new LiveServerForm(this);
-            _liveForm.Show(this);
+            if (_liveForm.Visible) _liveForm.Activate();
+            else _liveForm.Show(this);
         }
 
         // Called when the live window is closed by the user (keeps the checkbox in sync).
@@ -2368,7 +2407,7 @@ namespace ArcticJoiner
 
             _debugBox.Text = "Press Refresh to show the server you joined through Arctic Joiner."
                 + Environment.NewLine
-                + "If Roblox picked the server itself, press \"Scan Roblox logs\" and send the output so the pattern can be tuned.";
+                + "If Roblox picked the server itself, press Refresh once you are in the game.";
         }
 
         // Adds a caption/value row to the detail grid and returns the value label.
@@ -2482,30 +2521,14 @@ namespace ArcticJoiner
                 string place = _main.LivePlaceId();
                 string server = _main.LiveServerId();
 
-                // Missing either id? Take them from the log we just read.
-                if (place == null || server == null) ApplyLog(logText);
+                // The log is the truth: it also follows hops made outside the app.
+                ApplyLog(logText);
+                place = _main.LivePlaceId();
+                server = _main.LiveServerId();
 
                 string name = place != null ? JoinerForm.FetchGameName(place) : null;
                 List<ServerInfo> servers = place != null ? JoinerForm.FetchServers(place, server) : new List<ServerInfo>();
                 ServerInfo mine = FindServer(servers, server);
-
-                // The remembered server goes stale if you hop outside the app, so
-                // when it is not in the list, re-read the log and adopt what is.
-                if (place != null && server != null && mine == null)
-                {
-                    string before = server;
-                    string beforePlace = place;
-                    ApplyLog(logText);
-                    if (server != null && !string.Equals(server, before, StringComparison.OrdinalIgnoreCase))
-                    {
-                        if (!string.Equals(place, beforePlace, StringComparison.OrdinalIgnoreCase))
-                        {
-                            name = JoinerForm.FetchGameName(place);
-                            servers = JoinerForm.FetchServers(place);
-                        }
-                        mine = FindServer(servers, server);
-                    }
-                }
 
                 string region = GeoFor(_serverIp);
                 try
@@ -2521,7 +2544,7 @@ namespace ArcticJoiner
                             _fpsValue.Text = "-";
                             _serverValue.Text = "-";
                             _placeValue.Text = "-";
-                            _updatedLabel.Text = "Join a game, then press Refresh (or Scan Roblox logs).";
+                            _updatedLabel.Text = "Join a game, then press Refresh.";
                             return;
                         }
                         _gameLabel.Text = name != null ? name : (place != null ? "Place " + place : "Unknown game");
@@ -2579,7 +2602,6 @@ namespace ArcticJoiner
         {
             if (ip == null) return null;
             if (_geoIp == ip) return _geoText;
-            _geoIp = ip;
             _geoText = null;
             try
             {
@@ -2595,7 +2617,11 @@ namespace ArcticJoiner
                     if (!string.IsNullOrEmpty(city)) parts.Add(city);
                     else if (!string.IsNullOrEmpty(regionName)) parts.Add(regionName);
                     if (!string.IsNullOrEmpty(country)) parts.Add(country);
-                    if (parts.Count > 0) _geoText = string.Join(", ", parts.ToArray());
+                    if (parts.Count > 0)
+                    {
+                        _geoText = string.Join(", ", parts.ToArray());
+                        _geoIp = ip;
+                    }
                 }
             }
             catch { }
@@ -2686,6 +2712,12 @@ namespace ArcticJoiner
             string text = (raw ?? "").Trim();
             if (text.Length == 0) return null;
 
+            // Deep links are passed to Froststrap inside quotes, so reject anything
+            // that could break out of them.
+            bool isDeepLink = text.StartsWith("roblox://", StringComparison.OrdinalIgnoreCase) ||
+                text.StartsWith("arcticjoiner://", StringComparison.OrdinalIgnoreCase);
+            if (isDeepLink && (text.IndexOf('"') >= 0 || text.IndexOf(' ') >= 0)) return null;
+
             // Already a deep link - pass straight through.
             if (text.StartsWith("roblox://", StringComparison.OrdinalIgnoreCase)) return text;
 
@@ -2707,9 +2739,10 @@ namespace ArcticJoiner
 
             if (text.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
                 text.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
-                text.StartsWith("www.", StringComparison.OrdinalIgnoreCase))
+                text.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ||
+                text.StartsWith("roblox.com/", StringComparison.OrdinalIgnoreCase))
             {
-                string url = text.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? "https://" + text : text;
+                string url = text.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? text : "https://" + text;
                 try
                 {
                     var uri = new Uri(url);
@@ -2761,6 +2794,8 @@ namespace ArcticJoiner
                 else return null;
             }
 
+            if (placeId != null && !IsDigits(placeId)) return null;
+
             if (privateCode != null)
             {
                 // A game link with privateServerLinkCode knows its game, so the
@@ -2794,8 +2829,8 @@ namespace ArcticJoiner
                 int eq = pair.IndexOf('=');
                 string key = eq < 0 ? pair : pair.Substring(0, eq);
                 string val = eq < 0 ? "" : pair.Substring(eq + 1);
-                key = Uri.UnescapeDataString(key).Replace('+', ' ').Trim();
-                val = Uri.UnescapeDataString(val).Replace('+', ' ').Trim();
+                key = Uri.UnescapeDataString(key.Replace('+', ' ')).Trim();
+                val = Uri.UnescapeDataString(val.Replace('+', ' ')).Trim();
                 if (key.Length > 0 && !result.ContainsKey(key)) result[key] = val;
             }
             return result;
@@ -2843,7 +2878,7 @@ namespace ArcticJoiner
     // Fetches updates from the GitHub Pages repo (main branch, windows-app folder).
     internal static class Updater
     {
-        public const string Version = "2.10.6";
+        public const string Version = "2.10.7";
 
         // A double-quote character, used when building compiler arguments
         // without needing escaped quotes in the source.
@@ -2993,9 +3028,9 @@ namespace ArcticJoiner
             string extras = "";
             if (iconPath != null && System.IO.File.Exists(iconPath))
             {
-                extras = " /win32icon:" + Q + iconPath + Q +
-                         " /resource:" + Q + csPath + Q + ",ArcticJoiner.cs";
+                extras = " /win32icon:" + Q + iconPath + Q;
             }
+            extras += " /resource:" + Q + csPath + Q + ",ArcticJoiner.cs";
             var psi = new ProcessStartInfo
             {
                 FileName = csc,

@@ -47,13 +47,13 @@
     const match = text.match(/[?&]code=([A-Za-z0-9]+)/i);
     if (match) return match[1];
     const privateLinkCode = normalizePrivateLinkCode(text);
-    return privateLinkCode || text.replace(/[^A-Za-z0-9]/g, '');
+    return privateLinkCode;
   }
 
   function normalizePrivateLinkCode(value) {
     const text = String(value || '').trim();
     const match = text.match(/[?&]privateServerLinkCode=([A-Za-z0-9]+)/i);
-    return match ? match[1] : text.replace(/[^A-Za-z0-9]/g, '');
+    return match ? match[1] : (/^[A-Za-z0-9]+$/.test(text) ? text : '');
   }
 
   function parseInviteLikeInput(value) {
@@ -86,6 +86,7 @@
         placeId: placeId,
         instanceId: normalizeInstanceId(params.get('gameInstanceId') || params.get('jobId')),
         launchData: normalizeLaunchData(params.get('launchData')),
+        isShareLink: /^\/share(-links)?\b/i.test(url.pathname) || url.pathname.indexOf('share_links') >= 0,
         privateCode: normalizePrivateCode(params.get('privateCode') || params.get('linkCode') || params.get('privateServerCode') || params.get('privateServerLink') || params.get('code') || params.get('privateServerLinkCode'))
       };
     } catch (_) {
@@ -162,7 +163,7 @@
       '**Category:** ' + payload.categoryLabel,
       '**Private server share link:** ' + payload.shareLink,
       '**Share code:** ' + payload.shareCode,
-      payload.note ? '**Note:** ' + payload.note : '**Note:** (none)',
+      payload.note ? '**Note:** ' + payload.note.replace(/\s*[\r\n]+\s*/g, ' ') : '**Note:** (none)',
       '',
       '> This was submitted from the /ps community upload form and should only be added after review.'
     ].join('\n'));
@@ -223,6 +224,7 @@
 
   async function readGitHubContents(path, token) {
     const response = await fetch('https://api.github.com/repos/' + GITHUB_OWNER + '/' + GITHUB_REPO + '/contents/' + path, {
+      cache: 'no-store',
       headers: {
         Authorization: 'Bearer ' + token,
         Accept: 'application/vnd.github+json'
@@ -234,8 +236,11 @@
     return response.json();
   }
 
-  async function writeGitHubJson(path, jsonValue, message, token) {
+  // The GitHub Pages copy lags behind commits, so edit the file as it is in the repo.
+  async function updateGitHubList(path, change, message, token) {
     const current = await readGitHubContents(path, token);
+    const bytes = Uint8Array.from(atob(current.content.replace(/\s/g, '')), function (c) { return c.charCodeAt(0); });
+    const next = change(JSON.parse(new TextDecoder().decode(bytes)));
     const response = await fetch('https://api.github.com/repos/' + GITHUB_OWNER + '/' + GITHUB_REPO + '/contents/' + path, {
       method: 'PUT',
       headers: {
@@ -245,18 +250,19 @@
       },
       body: JSON.stringify({
         message: message,
-        content: encodeBase64Unicode(JSON.stringify(jsonValue, null, 2) + '\n'),
+        content: encodeBase64Unicode(JSON.stringify(next, null, 2) + '\n'),
         sha: current.sha
       })
     });
     if (!response.ok) {
       throw new Error('GitHub write failed for ' + path);
     }
-    return response.json();
+    return next;
   }
 
   async function fetchGitHubIssues(token) {
     const response = await fetch('https://api.github.com/repos/' + GITHUB_OWNER + '/' + GITHUB_REPO + '/issues?state=open&per_page=100', {
+      cache: 'no-store',
       headers: {
         Authorization: 'Bearer ' + token,
         Accept: 'application/vnd.github+json'
@@ -285,7 +291,7 @@
   }
 
   function extractIssueField(body, label) {
-    const pattern = new RegExp('\\*\\*' + label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ':\\*\\*\\s*(.+)', 'i');
+    const pattern = new RegExp('\\*\\*' + label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ':\\*\\*[ \\t]*(.*)', 'i');
     const match = String(body || '').match(pattern);
     return match ? match[1].trim() : '';
   }
@@ -330,6 +336,10 @@
       '> Requested from the /ps page by the verified submitter.'
     ].join('\n'));
     return url.toString();
+  }
+
+  function isRobloxShareLink(value) {
+    return /^https:\/\/www\.roblox\.com\/share\?\S+$/i.test(String(value || ''));
   }
 
   function escapeHtml(value) {
@@ -527,6 +537,14 @@
       return checked ? checked.value : 'public';
     }
 
+    // A share link never takes a place id. A game link with
+    // privateServerLinkCode carries its own, wherever it was pasted.
+    function privatePlaceId() {
+      const link = parseInviteLikeInput(privateGameLinkInput && privateGameLinkInput.value);
+      if (link && link.privateCode) return link.isShareLink ? '' : link.placeId;
+      return normalizePlaceId(placeInput && placeInput.value) || lastPublicPlaceId;
+    }
+
     function makeUrl() {
       const mode = getMode();
       const placeId = normalizePlaceId(placeInput && placeInput.value);
@@ -541,7 +559,7 @@
         // Keep the place id when we know it: a game link with
         // privateServerLinkCode joins via roblox://experiences/start?placeId=<id>&linkCode=<code>,
         // not via the share-links navigation.
-        const privatePlace = placeId || lastPublicPlaceId;
+        const privatePlace = privatePlaceId();
         if (privatePlace) url.searchParams.set('placeId', privatePlace);
         url.searchParams.set('privateCode', privateCode);
         return url.toString();
@@ -583,6 +601,11 @@
           if (placeInput) placeInput.value = '';
           if (instanceInput) instanceInput.value = '';
           if (launchDataInput) launchDataInput.value = '';
+          if (privateInput) privateInput.value = '';
+          if (privateGameLinkInput) privateGameLinkInput.value = '';
+          lastPublicPlaceId = '';
+          const publicRadio = document.querySelector('input[name="joinType"][value="public"]');
+          if (publicRadio) publicRadio.checked = true;
         }
         return;
       }
@@ -595,19 +618,22 @@
         if (privateRadio) privateRadio.checked = true;
         if (privateInput) privateInput.value = parsed.privateCode;
         if (privateGameLinkInput) privateGameLinkInput.value = raw;
-        if (parsed.placeId) lastPublicPlaceId = parsed.placeId;
+        lastPublicPlaceId = parsed.isShareLink ? '' : parsed.placeId;
         // Keep the place id in the box - the link needs it (the field itself is
         // hidden in private mode, this only feeds link generation).
-        if (placeInput) placeInput.value = parsed.placeId || '';
+        if (placeInput) placeInput.value = lastPublicPlaceId;
         if (instanceInput) instanceInput.value = '';
         return;
       }
       if (parsed.placeId || parsed.instanceId || parsed.launchData) {
         const publicRadio = document.querySelector('input[name="joinType"][value="public"]');
         if (publicRadio) publicRadio.checked = true;
-        if (placeInput && parsed.placeId) placeInput.value = parsed.placeId;
-        if (instanceInput && parsed.instanceId) instanceInput.value = parsed.instanceId;
-        if (launchDataInput && parsed.launchData) launchDataInput.value = parsed.launchData;
+        // Overwrite all three so nothing from the previous link is left over.
+        if (privateInput) privateInput.value = '';
+        if (privateGameLinkInput) privateGameLinkInput.value = '';
+        if (placeInput) placeInput.value = parsed.placeId;
+        if (instanceInput) instanceInput.value = parsed.instanceId;
+        if (launchDataInput) launchDataInput.value = parsed.launchData;
       }
     }
 
@@ -625,7 +651,8 @@
         const privateCode = normalizePrivateCode(
           (privateInput && privateInput.value) || (privateGameLinkInput && privateGameLinkInput.value)
         );
-        const privatePlace = normalizePlaceId(placeInput && placeInput.value) || lastPublicPlaceId;
+        if (!privateCode) return '';
+        const privatePlace = privatePlaceId();
         // With a place id the private link is roblox://experiences/start?placeId=<id>&linkCode=<code>;
         // without one it falls back to the share-links navigation.
         return privatePlace ? buildPrivateLink(privatePlace, privateCode) : buildShareLinkDeepLink(privateCode);
@@ -633,6 +660,7 @@
       const placeId = normalizePlaceId(placeInput && placeInput.value);
       const instanceId = normalizeInstanceId(instanceInput && instanceInput.value);
       const launchData = normalizeLaunchData(launchDataInput && launchDataInput.value);
+      if (!placeId) return '';
       if (launchData) {
         return buildLaunchDataLink(placeId, launchData, instanceId);
       }
@@ -762,6 +790,31 @@
     let pendingReviewIssues = [];
     let communityFormOpen = false;
     let adminMenuOpen = false;
+    // Favorites are stored locally per browser (nothing is uploaded).
+    const FAVORITES_KEY = 'ps.favorites';
+    function loadFavorites() {
+      try {
+        const raw = JSON.parse(localStorage.getItem(FAVORITES_KEY) || '[]');
+        return Array.isArray(raw) ? raw : [];
+      } catch (_) { return []; }
+    }
+    function saveFavorites(list) {
+      try { localStorage.setItem(FAVORITES_KEY, JSON.stringify(list)); } catch (_) {}
+    }
+    let favorites = loadFavorites();
+    function isFavorite(name) {
+      return favorites.indexOf(name) !== -1;
+    }
+    function toggleFavorite(name) {
+      if (!name) return;
+      favorites = isFavorite(name)
+        ? favorites.filter(function (n) { return n !== name; })
+        : favorites.concat([name]);
+      saveFavorites(favorites);
+      renderFavoriteButtons();
+      applyFilters();
+    }
+
     buttons.forEach(function (button) {
       button.addEventListener('click', function () {
         const code = button.getAttribute('data-share-code') || '';
@@ -865,31 +918,6 @@
       } catch (_) {}
     }
 
-    // Favorites are stored locally per browser (nothing is uploaded).
-    const FAVORITES_KEY = 'ps.favorites';
-    function loadFavorites() {
-      try {
-        const raw = JSON.parse(localStorage.getItem(FAVORITES_KEY) || '[]');
-        return Array.isArray(raw) ? raw : [];
-      } catch (_) { return []; }
-    }
-    function saveFavorites(list) {
-      try { localStorage.setItem(FAVORITES_KEY, JSON.stringify(list)); } catch (_) {}
-    }
-    let favorites = loadFavorites();
-    function isFavorite(name) {
-      return favorites.indexOf(name) !== -1;
-    }
-    function toggleFavorite(name) {
-      if (!name) return;
-      favorites = isFavorite(name)
-        ? favorites.filter(function (n) { return n !== name; })
-        : favorites.concat([name]);
-      saveFavorites(favorites);
-      renderFavoriteButtons();
-      applyFilters();
-    }
-
     function persistDraft() {
       try {
         localStorage.setItem('ps.communityDraft', JSON.stringify({
@@ -952,16 +980,6 @@
       return Array.isArray(globalCommunityPosts) ? globalCommunityPosts : [];
     }
 
-    function saveCommunityPost(post) {
-      globalCommunityPosts = [post].concat(loadCommunityPosts()).slice(0, 100);
-    }
-
-    function deleteCommunityPost(postId) {
-      globalCommunityPosts = loadCommunityPosts().filter(function (post) {
-        return post.id !== postId;
-      });
-    }
-
     function canDeleteCommunityPost(post) {
       if (!verifiedDiscordUser || !post) return false;
       return verifiedDiscordUser.id === post.submitterId || isCommunityAdmin(verifiedDiscordUser);
@@ -1019,7 +1037,7 @@
           const issue = pendingReviewIssues.find(function (entry) { return entry.issueNumber === issueNumber; });
           if (!issue) return;
           try {
-            const nextPosts = [{
+            const post = {
               id: 'issue-' + issue.issueNumber + '-' + Date.now(),
               submitterId: issue.submitterId,
               submitterLabel: issue.submitterLabel,
@@ -1030,11 +1048,15 @@
               shareCode: issue.shareCode,
               shareLink: issue.shareLink,
               note: issue.note
-            }].concat(loadCommunityPosts()).slice(0, 100);
-            await writeGitHubJson(COMMUNITY_POSTS_PATH, nextPosts, 'Approve community post from issue #' + issue.issueNumber, token);
+            };
+            if (!isRobloxShareLink(post.shareLink)) throw new Error('Not a Roblox share link');
+            post.shareCode = normalizePrivateCode(post.shareLink);
+            globalCommunityPosts = await updateGitHubList(COMMUNITY_POSTS_PATH, function (posts) {
+              return [post].concat(posts).slice(0, 100);
+            }, 'Approve community post from issue #' + issue.issueNumber, token);
+            renderCommunityPosts();
             await closeGitHubIssue(issue.issueNumber, token, 'completed');
             persistAdminToken(token);
-            await refreshGlobalCommunityPosts();
             await refreshReviewQueue();
             setAdminStatus('Approved issue #' + issue.issueNumber + ' into Community Posts.', 'ok');
           } catch (_) {
@@ -1102,23 +1124,25 @@
       if (!communityPosts) return;
       const posts = loadCommunityPosts();
       communityPosts.innerHTML = posts.map(function (post) {
+        const shareLink = isRobloxShareLink(post.shareLink) ? post.shareLink : '';
+        const shareCode = normalizePrivateCode(shareLink);
         const deleteButton = canDeleteCommunityPost(post)
           ? '<button class="button secondary" data-delete-post="' + escapeHtml(post.id) + '" data-delete-mode="' + (canHardDeleteCommunityPost(post) ? 'hard' : 'request') + '">' + (canHardDeleteCommunityPost(post) ? 'Delete Post' : 'Request Delete') + '</button>'
           : '';
         const copyButton = verifiedDiscordUser
-          ? '<button class="button secondary" data-copy-post="' + escapeHtml(post.shareLink) + '" type="button">Copy Join Link</button>'
+          ? '<button class="button secondary" data-copy-post="' + escapeHtml(shareLink) + '" type="button">Copy Join Link</button>'
           : '';
         return '<article class="game-card">'
           + '<div class="game-meta"><span class="pill">Community</span><span class="pill">' + escapeHtml(post.categoryLabel) + '</span></div>'
           + '<div class="verified-user" style="margin-top:0;padding-top:0;border-top:none;">'
           + '<img class="verified-avatar" src="' + escapeHtml(post.submitterAvatar) + '" alt="Submitter avatar" />'
-          + '<div><strong>' + escapeHtml(post.submitterLabel) + '</strong><div class="small">Verified Discord submitter</div></div>'
+          + '<div><strong>' + escapeHtml(post.submitterLabel) + '</strong><div class="small">Discord submitter</div></div>'
           + '</div>'
           + '<h2>' + escapeHtml(post.gameName) + '</h2>'
           + '<p>' + escapeHtml(post.note || 'Community-submitted private server.') + '</p>'
           + '<div class="game-actions">'
-          + '<button class="button" data-share-code="' + escapeHtml(post.shareCode) + '">Join in Roblox</button>'
-          + '<a class="button secondary" href="' + escapeHtml(post.shareLink) + '">Open Share Link</a>'
+          + '<button class="button" data-share-code="' + escapeHtml(shareCode) + '">Join in Roblox</button>'
+          + '<a class="button secondary" href="' + escapeHtml(shareLink || '#') + '">Open Share Link</a>'
           + copyButton
           + deleteButton
           + '</div>'
@@ -1157,9 +1181,10 @@
               return;
             }
             try {
-              deleteCommunityPost(postId);
-              await writeGitHubJson(COMMUNITY_POSTS_PATH, loadCommunityPosts(), 'Delete community post ' + post.gameName, token);
-              await refreshGlobalCommunityPosts();
+              globalCommunityPosts = await updateGitHubList(COMMUNITY_POSTS_PATH, function (posts) {
+                return posts.filter(function (entry) { return entry.id !== postId; });
+              }, 'Delete community post ' + post.gameName, token);
+              renderCommunityPosts();
               setCommunityStatus('Community post deleted globally.', 'ok');
             } catch (_) {
               setCommunityStatus('Could not delete the global community post.', 'error');
@@ -1191,6 +1216,7 @@
         });
         renderAdminPanel();
         renderReviewQueue();
+        renderCommunityPosts();
         return;
       }
       discordLogin.classList.add('hidden');
@@ -1271,6 +1297,7 @@
         renderVerifiedUser();
         setCommunityStatus('Discord verification complete. Your submission will show your username, Discord ID, and profile picture.', 'ok');
       } catch (err) {
+        stripAuthParams();
         clearVerifiedUser();
         renderVerifiedUser();
         setCommunityStatus('Discord verification failed: ' + (err && err.message ? err.message : 'unknown error'), 'error');
@@ -1288,7 +1315,7 @@
       const hasServerType = /[?&]type=Server(?:&|$)/i.test(shareLink);
       const submitterLabel = formatSubmitterLabel(verifiedDiscordUser);
       const submitterAvatar = getDiscordAvatarUrl(verifiedDiscordUser);
-      const valid = !!gameName && !!shareCode && isShareUrl && hasServerType && !!verifiedDiscordUser;
+      const valid = !!gameName && /[?&]code=[A-Za-z0-9]+/i.test(shareLink) && isShareUrl && hasServerType && !!verifiedDiscordUser;
       return {
         gameName: gameName,
         category: category,
@@ -1467,7 +1494,7 @@
         return;
       }
       try {
-        const nextPosts = [{
+        const newPost = {
           id: String(Date.now()) + '-' + Math.random().toString(36).slice(2, 8),
           submitterId: verifiedDiscordUser.id,
           submitterLabel: submission.submitterLabel,
@@ -1478,10 +1505,12 @@
           shareCode: submission.shareCode,
           shareLink: submission.shareLink,
           note: submission.note
-        }].concat(loadCommunityPosts()).slice(0, 100);
-        await writeGitHubJson(COMMUNITY_POSTS_PATH, nextPosts, 'Publish community post ' + submission.gameName, token);
+        };
+        globalCommunityPosts = await updateGitHubList(COMMUNITY_POSTS_PATH, function (posts) {
+          return [newPost].concat(posts).slice(0, 100);
+        }, 'Publish community post ' + submission.gameName, token);
         persistAdminToken(token);
-        await refreshGlobalCommunityPosts();
+        renderCommunityPosts();
         clearDraft();
         if (communityName) communityName.value = '';
         if (communityCategory) communityCategory.value = 'none';
@@ -1521,13 +1550,13 @@
           : 'None of your community posts use the game name "' + wanted + '".', 'error');
         return;
       }
-      const nextPosts = loadCommunityPosts().filter(function (post) {
-        return matches.indexOf(post) === -1;
-      });
+      const ids = matches.map(function (m) { return m.id; });
       try {
-        await writeGitHubJson(COMMUNITY_POSTS_PATH, nextPosts, 'Delete community post(s): ' + matches.map(function (m) { return m.gameName; }).join(', '), token);
+        globalCommunityPosts = await updateGitHubList(COMMUNITY_POSTS_PATH, function (posts) {
+          return posts.filter(function (post) { return ids.indexOf(post.id) === -1; });
+        }, 'Delete community post(s): ' + matches.map(function (m) { return m.gameName; }).join(', '), token);
         persistAdminToken(token);
-        await refreshGlobalCommunityPosts();
+        renderCommunityPosts();
         if (adminDeleteNameInput) adminDeleteNameInput.value = '';
         setAdminStatus('Deleted ' + matches.length + ' post(s) named "' + wanted + '".', 'ok');
       } catch (_) {

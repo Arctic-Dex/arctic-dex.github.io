@@ -63,7 +63,7 @@
         <button class="button secondary" id="snipe-arctic">Open in Arctic Joiner</button>
       </div>
 
-      <p class="small">How it works: with a game link it scans that game's public servers and matches the target's avatar per server - this is fully accurate and needs no login. Without a game link it first tries Roblox's presence API, which is unreliable for anonymous requests (Roblox's own limitation).</p>
+      <p class="small">How it works: with a game link it scans that game's public servers and matches the target's avatar per server - this needs no login, but it only covers public servers and players with identical avatars can be mixed up. Without a game link it first tries Roblox's presence API, which is unreliable for anonymous requests (Roblox's own limitation).</p>
     </section>
   </main>
   <script>
@@ -123,9 +123,15 @@
     });
     clearSavedBtn && clearSavedBtn.addEventListener('click', clearSavedWatch);
     watchBoxEl && watchBoxEl.addEventListener('change', function () {
-      if (!watchBoxEl.checked) clearSavedWatch();
+      if (!watchBoxEl.checked) {
+        clearSavedWatch();
+        stopWatch();
+        startBtn.disabled = busy;
+      }
     });
     renderSavedWatch();
+
+    var busy = false;
 
     function stopWatch() {
       if (watchTimer) { clearTimeout(watchTimer); watchTimer = null; }
@@ -200,15 +206,20 @@
     function showIdentity(user) {
       identityBox.innerHTML =
         '<div style="display:flex; align-items:center; gap:12px;">' +
-        '<img width="64" height="64" style="border-radius:8px;" alt="avatar" src="https://thumbnails.roproxy.com/v1/users/avatar-headshot?userIds=' +
-        user.id + '&size=150x150&format=Png&isCircular=false" />' +
+        '<img width="64" height="64" style="border-radius:8px;" alt="avatar" />' +
         '<div><strong>' + escapeHtml(user.displayName || user.name) + '</strong>' +
         '<div class="small">@' + escapeHtml(user.name) + ' - ID ' + user.id + '</div></div></div>';
+      var img = identityBox.querySelector('img');
+      getApi('https://thumbnails.roproxy.com/v1/users/avatar-headshot?userIds=' + user.id + HEADSHOT)
+        .then(function (root) { img.src = root.data[0].imageUrl; })
+        .catch(function () {});
     }
 
     function startSnipe() {
       var who = (userBox.value || '').trim();
-      if (!who) return;
+      if (!who || busy) return;
+      busy = true;
+      stopWatch();
       startBtn.disabled = true;
       joinRow.classList.add('hidden');
       currentDeepLink = '';
@@ -264,11 +275,11 @@
         })
         .then(function (found) {
           if (!found) {
-            var watchBox = document.getElementById('snipe-watch');
-            if (watchBox && watchBox.checked) {
+            if (watchBoxEl && watchBoxEl.checked) {
               setResult('Not found yet - watching and rescanning every 30 seconds. Uncheck Keep watching to stop.');
-              stopWatch();
-              watchTimer = setTimeout(function () { if (watchBox.checked) startSnipe(); }, 30000);
+              scheduleRescan();
+            } else if (found === false) {
+              setResult('Not found in the public servers of that game.');
             }
             return;
           }
@@ -282,63 +293,80 @@
         })
         .catch(function (err) {
           setResult('Snipe failed: ' + err.message);
+          // A passing network error must not end a watch.
+          if (watchBoxEl && watchBoxEl.checked) scheduleRescan();
         })
         .then(function () {
+          busy = false;
           // Keep it locked while a watch is running so scans cannot overlap.
           startBtn.disabled = !!(watchBoxEl && watchBoxEl.checked);
         });
     }
 
+    function scheduleRescan() {
+      stopWatch();
+      watchTimer = setTimeout(function () { if (watchBoxEl.checked) startSnipe(); }, 30000);
+    }
+
+    var HEADSHOT = '&size=150x150&format=Png&isCircular=false';
+
+    // Public server lists only expose player tokens, so compare each token's
+    // headshot image with the target's own headshot.
     function scanServers(placeId, userId) {
       var cursor = null;
       var scanned = 0;
+      var sawTokens = false;
+      var targetImage = '';
+
+      function matchTokens(batch, owners, start) {
+        if (start >= batch.length) return Promise.resolve(null);
+        return postApi('https://thumbnails.roproxy.com/v1/batch', batch.slice(start, start + 100))
+          .then(function (thumbs) {
+            var hit = (thumbs.data || []).filter(function (t) {
+              return t.state === 'Completed' && t.imageUrl === targetImage && owners[t.requestId];
+            })[0];
+            return hit ? { placeId: placeId, serverId: owners[hit.requestId] } : matchTokens(batch, owners, start + 100);
+          });
+      }
 
       function page() {
         var url = 'https://games.roproxy.com/v1/games/' + placeId +
           '/servers/Public?limit=100' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '');
         return getApi(url).then(function (root) {
           var servers = root.data || [];
-          if (!servers.length) return null;
-
           var batch = [];
-          var serverIds = [];
+          var owners = {};
           servers.forEach(function (server) {
-            if (!server.playerTokens || !server.playerTokens.length) return;
-            batch.push({
-              requestId: 's' + serverIds.length,
-              targetId: userId,
-              token: server.playerTokens[0],
-              type: 'AvatarHeadShot',
-              size: '150x150',
-              format: 'Png'
+            (server.playerTokens || []).forEach(function (token) {
+              var requestId = 't' + batch.length;
+              owners[requestId] = server.id;
+              batch.push({ requestId: requestId, token: token, type: 'AvatarHeadShot', size: '150x150', format: 'Png', isCircular: false });
             });
-            serverIds.push(server.id);
           });
+          if (batch.length) sawTokens = true;
 
-          if (!batch.length) return null;
-
-          return postApi('https://thumbnails.roproxy.com/v1/batch', batch)
-            .then(function (thumbs) {
-              var found = null;
-              (thumbs.data || []).forEach(function (thumb) {
-                if (thumb.state === 'Completed' && thumb.requestId && thumb.requestId.charAt(0) === 's') {
-                  var idx = parseInt(thumb.requestId.substring(1), 10);
-                  if (!isNaN(idx) && serverIds[idx]) {
-                    found = { placeId: placeId, serverId: serverIds[idx] };
-                  }
-                }
-              });
-              if (found) return found;
-              scanned += serverIds.length;
-              setResult('Scanned ' + scanned + ' servers so far...');
-              if (!root.nextPageCursor) return null;
+          return matchTokens(batch, owners, 0).then(function (found) {
+            if (found) return found;
+            scanned += servers.length;
+            setResult('Scanned ' + scanned + ' servers so far...');
+            if (root.nextPageCursor) {
               cursor = root.nextPageCursor;
               return page();
-            });
+            }
+            if (scanned && !sawTokens) {
+              throw new Error('Roblox did not share any player data for this game, so servers cannot be matched.');
+            }
+            return false;
+          });
         });
       }
 
-      return page();
+      return getApi('https://thumbnails.roproxy.com/v1/users/avatar-headshot?userIds=' + userId + HEADSHOT)
+        .then(function (root) {
+          targetImage = root.data && root.data[0] && root.data[0].imageUrl;
+          if (!targetImage) throw new Error('Could not load the avatar of that user.');
+          return page();
+        });
     }
 
     startBtn.addEventListener('click', startSnipe);

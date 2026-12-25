@@ -229,6 +229,14 @@
         return;
       }
       currentPlaceId = placeId;
+      // Never leave the previous game's servers joinable under the new place ID.
+      stopWatch();
+      allServers = [];
+      lastServerId = null;
+      listEl.textContent = '';
+      infoEl.textContent = '';
+      [leastBtn, copyAllBtn, hopNextBtn, hopLeastBtn, watchStartBtn].forEach(function (b) { b.disabled = true; });
+      refreshBtn.disabled = false;
       loadBtn.disabled = true;
       setStatus('Loading game info...');
       getApi('https://apis.roproxy.com/universes/v1/places/' + placeId + '/universe')
@@ -243,12 +251,15 @@
           currentGameName = g.name;
           infoEl.innerHTML =
             '<div style="display:flex; align-items:center; gap:12px;">' +
-            '<img width="64" height="64" style="border-radius:8px;" alt="game icon" src="https://thumbnails.roproxy.com/v1/places/gameicons?placeIds=' +
-            placeId + '&size=150x150&format=Png&isCircular=false" />' +
+            '<img width="64" height="64" style="border-radius:8px;" alt="game icon" />' +
             '<div><strong>' + escapeHtml(g.name) + '</strong>' +
             '<div class="small">' + (g.playing || 0).toLocaleString() + ' playing right now - place ' + placeId + '</div></div></div>';
+          var icon = infoEl.querySelector('img');
+          getApi('https://thumbnails.roproxy.com/v1/places/gameicons?placeIds=' + placeId + '&size=150x150&format=Png&isCircular=false')
+            .then(function (thumbs) { icon.src = thumbs.data[0].imageUrl; })
+            .catch(function () {});
           rememberGame(placeId, g.name);
-          loadServers();
+          return loadServers();
         })
         .catch(function (err) { setStatus('Failed: ' + err.message, true); })
         .then(function () { loadBtn.disabled = false; });
@@ -260,11 +271,13 @@
       listEl.textContent = '';
       var cursor = null;
       var all = [];
+      var requestedPlace = currentPlaceId;
 
       function page() {
         var url = 'https://games.roproxy.com/v1/games/' + currentPlaceId +
           '/servers/Public?limit=100' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '');
         return getApi(url).then(function (root) {
+          if (requestedPlace !== currentPlaceId) return;
           (root.data || []).forEach(function (s) { all.push(s); });
           if (root.nextPageCursor && all.length < 600) {
             cursor = root.nextPageCursor;
@@ -274,7 +287,11 @@
         });
       }
 
-      return page().catch(function (err) { setStatus('Failed: ' + err.message, true); });
+      return page().catch(function (err) {
+        // Keep the pages that did arrive.
+        if (all.length) render(all);
+        setStatus('Failed: ' + err.message, true);
+      });
     }
 
     function withRoom() {
@@ -302,7 +319,7 @@
         row.className = 'field';
         var pct = s.maxPlayers ? Math.round((s.playing / s.maxPlayers) * 100) : 0;
         row.innerHTML =
-          '<div style="display:flex; align-items:center; gap:12px; justify-content:space-between;">' +
+          '<div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; justify-content:space-between;">' +
           '<div><strong>' + s.playing + ' / ' + s.maxPlayers + ' players</strong>' +
           '<div class="small">' + pct + '% full - server ' + escapeHtml(String(s.id)) + '</div></div>' +
           '<div class="buttons" style="margin:0;">' +
@@ -406,6 +423,7 @@
             if (watchAutoBox && watchAutoBox.checked) {
               pool.sort(function (a, b) { return (a.playing || 0) - (b.playing || 0); });
               setStatus('Slot open - joining the emptiest server (' + pool[0].playing + ' / ' + pool[0].maxPlayers + ').');
+              stopWatch();
               joinServer(pool[0].id);
             } else {
               setStatus('Slot open - ' + pool.length + ' server(s) have room. Click Join on one.');
