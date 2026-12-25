@@ -794,9 +794,26 @@
             setStatus('Log in with GitHub to delete servers.', 'error');
             return;
           }
+          const serverEntry = allServers.find(function (s) { return s.number === number; });
           deleteServerFromGitHub(number, token).then(function () {
             setStatus('Server deleted.', 'ok');
             loadAndRender();
+
+            const webhookUrl = loadDiscordWebhook();
+            if (webhookUrl && serverEntry) {
+              const payload = {
+                content: '🗑️ **Arctic Joiner server removed**',
+                embeds: [{
+                  title: serverEntry.title || 'Untitled Server',
+                  fields: [
+                    { name: 'Type', value: serverEntry.type, inline: true },
+                    { name: 'Category', value: serverEntry.category, inline: true },
+                    { name: 'Removed by', value: (loadGitHubUser() && loadGitHubUser().login) || 'unknown', inline: true }
+                  ]
+                }]
+              };
+              sendDiscordWebhook(webhookUrl, payload);
+            }
           }).catch(function (err) {
             setStatus('Delete failed: ' + (err && err.message ? err.message : err), 'error');
           });

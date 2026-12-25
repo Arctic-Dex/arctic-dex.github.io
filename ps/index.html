@@ -27,9 +27,9 @@
       <!-- GitHub auth -->
       <div class="toolbar" style="margin-bottom: 16px;">
         <div class="field">
-          <button class="button" id="github-login" style="display:none;">Log in with GitHub</button>
-          <button class="button secondary" id="github-logout" style="display:none;">Log out</button>
-          <div id="github-user-panel" style="display:none; display:flex; align-items:center; gap:10px;">
+          <button class="button" id="github-login">Log in with GitHub</button>
+          <button class="button secondary" id="github-logout">Log out</button>
+          <div id="github-user-panel" style="display:flex; align-items:center; gap:10px;">
             <img id="github-user-avatar" src="" alt="avatar" style="width:28px;height:28px;border-radius:50%;" />
             <span id="github-user-name" style="font-weight:600;">you</span>
           </div>
@@ -151,7 +151,7 @@
       <!-- Discord webhook settings -->
       <div class="community-panel" style="margin-top: 18px;">
         <h2>Discord Notifications (optional)</h2>
-        <p>Get a Discord message whenever a server is shared. Paste your Discord webhook URL below (stored in your browser only).</p>
+        <p>Get a message in <strong>your own Discord server</strong> whenever a private server is added or removed. Create a webhook in your Discord server (Server Settings → Integrations → Webhooks), copy the URL, paste it below, and hit Save.</p>
         <div class="field" style="max-width: 520px;">
           <input id="discord-webhook-url" type="url" placeholder="https://discord.com/api/webhooks/..." />
         </div>
