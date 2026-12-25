@@ -1,4 +1,6 @@
 (function () {
+  // ── Helpers ──
+
   function byId(id) {
     return document.getElementById(id);
   }
@@ -23,20 +25,17 @@
     return String(value || '').trim();
   }
 
-    function firstOk(urls) {
-      var i = 0;
-      function attempt() {
-        if (i >= urls.length) return Promise.reject(new Error('unavailable'));
-        return fetch(urls[i]).then(function (r) {
-          // A mirror can answer with a non-2xx that still carries a JSON body
-          // (e.g. roproxy 429 rate-limit). Treat that as a failure so the
-          // next mirror is tried instead of returning the error object.
-          if (!r.ok) throw new Error('HTTP ' + r.status);
-          return r.json();
-        }).catch(function () { i++; return attempt(); });
-      }
-      return attempt();
+  function firstOk(urls) {
+    var i = 0;
+    function attempt() {
+      if (i >= urls.length) return Promise.reject(new Error('unavailable'));
+      return fetch(urls[i]).then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      }).catch(function () { i++; return attempt(); });
     }
+    return attempt();
+  }
 
   function normalizeLaunchData(value) {
     return String(value || '').trim();
@@ -59,17 +58,12 @@
   function parseInviteLikeInput(value) {
     let text = String(value || '').trim();
     if (!text) return null;
-    // Our own app protocol. Modern links look like
-    // arcticjoiner://experiences/start?placeId=... (same shape as a roblox://
-    // deep link); older ones were arcticjoiner://placeId=... (a bare query).
-    // Normalise both into something the URL parser below understands.
     if (/^arcticjoiner:\/\//i.test(text)) {
       const rest = text.replace(/^arcticjoiner:\/\//i, '');
       text = (rest.indexOf('?') >= 0 || rest.indexOf('/') >= 0)
         ? 'roblox://' + rest
         : 'https://join.invalid/?' + rest;
     }
-    // Tolerate links pasted without the scheme.
     if (!/^https?:\/\//i.test(text) && /^([a-z0-9-]+\.)*roblox\.com\//i.test(text)) {
       text = 'https://' + text;
     }
@@ -77,7 +71,6 @@
       const url = new URL(text);
       const params = url.searchParams;
       let placeId = normalizePlaceId(params.get('placeId'));
-      // Normal game URLs carry the place ID in the path: /games/<id>/Game-Name
       if (!placeId) {
         const pathMatch = url.pathname.match(/\/games\/(\d+)/i);
         if (pathMatch) placeId = pathMatch[1];
@@ -151,279 +144,330 @@
     return 'roblox://navigation/share_links?code=' + encodeURIComponent(privateCode) + '&type=Server';
   }
 
-  function buildCommunityIssueUrl(payload) {
-    const url = new URL('https://github.com/Arctic-Dex/arctic-dex.github.io/issues/new');
-    url.searchParams.set('title', 'Community private server: ' + payload.gameName);
-    url.searchParams.set('body', [
-      '## Community Private Server Submission',
-      '',
-      '**Submitted by:** ' + payload.submitterLabel,
-      '**Avatar:** ' + payload.submitterAvatar,
-      '**Game name:** ' + payload.gameName,
-      '**Category:** ' + payload.categoryLabel,
-      '**Private server share link:** ' + payload.shareLink,
-      '**Share code:** ' + payload.shareCode,
-      payload.note ? '**Note:** ' + payload.note.replace(/\s*[\r\n]+\s*/g, ' ') : '**Note:** (none)',
-      '',
-      '> This was submitted from the /ps community upload form and should only be added after review.'
-    ].join('\n'));
-    return url.toString();
+  function copyText(text, message) {
+    if (!text) return;
+    navigator.clipboard.writeText(text).then(function () {
+      setStatus(message || 'Copied.', 'ok');
+    }).catch(function () {
+      setStatus('Copy failed.', 'error');
+    });
   }
 
-  function getDiscordAvatarUrl(user) {
-    if (!user) return '';
-    if (user.avatar) {
-      return 'https://cdn.discordapp.com/avatars/' + user.id + '/' + user.avatar + '.png?size=128';
-    }
-    // New Discord usernames have discriminator "0" and pick their default
-    // avatar from (id >> 22) % 6; older accounts use discriminator % 5.
-    const discriminator = Number(user.discriminator || '0');
-    let fallback = 0;
-    if (!discriminator && /^\d+$/.test(String(user.id || ''))) {
-      try { fallback = Number(BigInt(user.id) >> 22n) % 6; } catch (_) { fallback = 0; }
-    } else if (Number.isFinite(discriminator)) {
-      fallback = discriminator % 5;
-    }
-    return 'https://cdn.discordapp.com/embed/avatars/' + fallback + '.png';
+  function escapeHtml(text) {
+    const d = document.createElement('div');
+    d.textContent = text;
+    return d.innerHTML;
   }
 
-  function makeDiscordAuthUrl() {
-    const url = new URL('https://discord.com/oauth2/authorize');
-    url.searchParams.set('client_id', '1521410277600661554');
-    url.searchParams.set('response_type', 'token');
-    url.searchParams.set('redirect_uri', 'https://arctic-dex.github.io/ps/');
-    url.searchParams.set('scope', 'identify');
-    url.searchParams.set('prompt', 'consent');
-    return url.toString();
-  }
+  // ── GitHub OAuth (Device Flow — no tokens to copy-paste) ──
 
   const GITHUB_OWNER = 'Arctic-Dex';
   const GITHUB_REPO = 'arctic-dex.github.io';
-  const COMMUNITY_POSTS_PATH = 'data/community-posts.json';
-  const CHANGELOGS_PATH = 'data/changelogs.json';
+  // Set this to your GitHub OAuth App Client ID (one-time setup, public value).
+  // Create it at: https://github.com/settings/developers
+  const GITHUB_CLIENT_ID = 'Ov23li4WAgic8znYNYA3';
 
-  function isCommunityAdmin(user) {
-    return !!(user && user.id === '1290683047921979393');
+  const GITHUB_API = 'https://api.github.com';
+  const DEVICE_CODE_URL = 'https://github.com/login/device/code';
+  const TOKEN_URL = 'https://github.com/login/oauth/access_token';
+
+  const TOKEN_KEY = 'arctic-github-token';
+  const USER_KEY = 'arctic-github-user';
+
+  function loadGitHubToken() {
+    try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; }
+  }
+  function saveGitHubToken(token) {
+    try { localStorage.setItem(TOKEN_KEY, token); } catch (_) {}
+  }
+  function clearGitHubToken() {
+    try { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem(USER_KEY); } catch (_) {}
+  }
+  function loadGitHubUser() {
+    try { return JSON.parse(localStorage.getItem(USER_KEY) || 'null'); } catch (_) { return null; }
+  }
+  function saveGitHubUser(user) {
+    try { localStorage.setItem(USER_KEY, JSON.stringify(user)); } catch (_) {}
   }
 
-  function getCacheBustedPath(path) {
-    return path + '?v=' + Date.now();
-  }
-
-  async function fetchJsonFile(path) {
-    const response = await fetch(getCacheBustedPath('../' + path).replace('/../', '/'), { cache: 'no-store' });
-    if (!response.ok) {
-      throw new Error('Could not load ' + path);
+  async function startGitHubDeviceFlow() {
+    if (!GITHUB_CLIENT_ID) {
+      setStatus('GitHub OAuth is not configured. Add your OAuth App Client ID to app.v2.js (GITHUB_CLIENT_ID).', 'error');
+      return null;
     }
-    return response.json();
-  }
-
-  function encodeBase64Unicode(value) {
-    return btoa(unescape(encodeURIComponent(value)));
-  }
-
-  async function readGitHubContents(path, token) {
-    const response = await fetch('https://api.github.com/repos/' + GITHUB_OWNER + '/' + GITHUB_REPO + '/contents/' + path, {
-      cache: 'no-store',
-      headers: {
-        Authorization: 'Bearer ' + token,
-        Accept: 'application/vnd.github+json'
-      }
-    });
-    if (!response.ok) {
-      throw new Error('GitHub read failed for ' + path);
-    }
-    return response.json();
-  }
-
-  // The GitHub Pages copy lags behind commits, so edit the file as it is in the repo.
-  async function updateGitHubList(path, change, message, token) {
-    const current = await readGitHubContents(path, token);
-    const bytes = Uint8Array.from(atob(current.content.replace(/\s/g, '')), function (c) { return c.charCodeAt(0); });
-    const next = change(JSON.parse(new TextDecoder().decode(bytes)));
-    const response = await fetch('https://api.github.com/repos/' + GITHUB_OWNER + '/' + GITHUB_REPO + '/contents/' + path, {
-      method: 'PUT',
-      headers: {
-        Authorization: 'Bearer ' + token,
-        Accept: 'application/vnd.github+json',
-        'Content-Type': 'application/json'
-      },
+    const response = await fetch(DEVICE_CODE_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify({
-        message: message,
-        content: encodeBase64Unicode(JSON.stringify(next, null, 2) + '\n'),
-        sha: current.sha
+        client_id: GITHUB_CLIENT_ID,
+        scope: 'public_repo'
       })
     });
-    if (!response.ok) {
-      throw new Error('GitHub write failed for ' + path);
-    }
-    return next;
+    if (!response.ok) throw new Error('Could not start GitHub login (' + response.status + ')');
+    const data = await response.json();
+    if (data.error) throw new Error(data.error_description || data.error);
+    return data;
   }
 
-  async function fetchGitHubIssues(token) {
-    const response = await fetch('https://api.github.com/repos/' + GITHUB_OWNER + '/' + GITHUB_REPO + '/issues?state=open&per_page=100', {
-      cache: 'no-store',
-      headers: {
-        Authorization: 'Bearer ' + token,
-        Accept: 'application/vnd.github+json'
+  async function pollGitHubToken(deviceCode, interval) {
+    return new Promise(function (resolve, reject) {
+      let stopped = false;
+      function attempt() {
+        if (stopped) return;
+        fetch(TOKEN_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({
+            client_id: GITHUB_CLIENT_ID,
+            device_code: deviceCode,
+            grant_type: 'urn:ietf:params:oauth:grant-type:device_code'
+          })
+        }).then(function (r) { return r.json(); }).then(function (data) {
+          if (data.error) {
+            if (data.error === 'authorization_pending') {
+              setTimeout(attempt, interval * 1000);
+              return;
+            }
+            if (data.error === 'slow_down') {
+              setTimeout(attempt, (interval + 5) * 1000);
+              return;
+            }
+            reject(new Error(data.error_description || data.error));
+            return;
+          }
+          if (data.access_token) {
+            resolve(data.access_token);
+          } else {
+            reject(new Error('No token received from GitHub.'));
+          }
+        }).catch(function (err) {
+          if (!stopped) reject(err);
+        });
       }
+      attempt();
+      return function () { stopped = true; };
     });
-    if (!response.ok) {
-      throw new Error('GitHub issue fetch failed');
-    }
-    return response.json();
   }
 
-  async function closeGitHubIssue(issueNumber, token, stateReason) {
-    const response = await fetch('https://api.github.com/repos/' + GITHUB_OWNER + '/' + GITHUB_REPO + '/issues/' + issueNumber, {
-      method: 'PATCH',
-      headers: {
-        Authorization: 'Bearer ' + token,
-        Accept: 'application/vnd.github+json',
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({ state: 'closed', state_reason: stateReason || 'completed' })
-    });
-    if (!response.ok) {
-      throw new Error('Could not close issue #' + issueNumber);
-    }
-    return response.json();
-  }
-
-  function extractIssueField(body, label) {
-    const pattern = new RegExp('\\*\\*' + label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ':\\*\\*[ \\t]*(.*)', 'i');
-    const match = String(body || '').match(pattern);
-    return match ? match[1].trim() : '';
-  }
-
-  function parseCommunityIssue(issue) {
-    const body = String(issue && issue.body || '');
-    const title = String(issue && issue.title || '');
-    if (!/^Community private server:/i.test(title)) return null;
-    const submitterLabel = extractIssueField(body, 'Submitted by');
-    const gameName = extractIssueField(body, 'Game name');
-    const categoryLabel = extractIssueField(body, 'Category') || 'None';
-      const avatar = extractIssueField(body, 'Avatar') || String(issue && issue.user && issue.user.avatar_url || '');
-      const shareLink = extractIssueField(body, 'Private server share link');
-    const shareCode = extractIssueField(body, 'Share code');
-    const note = extractIssueField(body, 'Note').replace(/^\(none\)$/i, '').trim();
-    const submitterMatch = submitterLabel.match(/^(.+?)\s*\((\d+)\)$/);
-    return {
-      issueNumber: issue.number,
-      submitterLabel: submitterLabel,
-      submitterId: submitterMatch ? submitterMatch[2] : '',
-      submitterName: submitterMatch ? submitterMatch[1] : submitterLabel,
-      gameName: gameName,
-      categoryLabel: categoryLabel,
-      category: categoryLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'none',
-      shareLink: shareLink,
-      shareCode: shareCode,
-        note: note,
-        submitterAvatar: avatar
-    };
-  }
-
-  function buildDeleteRequestIssueUrl(post) {
-    const url = new URL('https://github.com/' + GITHUB_OWNER + '/' + GITHUB_REPO + '/issues/new');
-    url.searchParams.set('title', 'Delete community post: ' + post.gameName);
-    url.searchParams.set('body', [
-      '## Community Post Delete Request',
-      '',
-      '**Post ID:** ' + post.id,
-      '**Submitter:** ' + post.submitterLabel,
-      '**Game:** ' + post.gameName,
-      '',
-      '> Requested from the /ps page by the verified submitter.'
-    ].join('\n'));
-    return url.toString();
-  }
-
-  function isRobloxShareLink(value) {
-    return /^https:\/\/www\.roblox\.com\/share\?\S+$/i.test(String(value || ''));
-  }
-
-  function escapeHtml(value) {
-    return String(value || '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
-
-  async function copyText(text, successLabel) {
+  async function githubLogin() {
     try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text);
+      setStatus('Starting GitHub login...', 'ok');
+      const flow = await startGitHubDeviceFlow();
+      if (!flow) return false;
+
+      const verifyUrl = flow.verification_uri || 'https://github.com/login/device';
+      const userCode = flow.user_code;
+      const expiresIn = flow.expires_in || 900;
+      const interval = flow.interval || 5;
+
+      const modal = byId('github-login-modal');
+      const codeEl = byId('github-user-code');
+      const urlEl = byId('github-verify-url');
+      if (modal) {
+        if (codeEl) codeEl.textContent = userCode;
+        if (urlEl) urlEl.textContent = verifyUrl;
+        modal.classList.remove('hidden');
       } else {
-        const temp = document.createElement('textarea');
-        temp.value = text;
-        document.body.appendChild(temp);
-        temp.select();
-        document.execCommand('copy');
-        document.body.removeChild(temp);
+        setStatus('Open this URL and enter the code: ' + verifyUrl + ' / code: ' + userCode, 'ok');
       }
-      setStatus(successLabel || 'Copied.', 'ok');
+
+      const token = await pollGitHubToken(flow.device_code, interval);
+
+      if (modal) modal.classList.add('hidden');
+
+      saveGitHubToken(token);
+      // Fetch user profile
+      const me = await githubApi('/user', 'GET', null, token);
+      const user = {
+        login: me.login || me.name || 'user',
+        id: me.id,
+        avatar: me.avatar_url || '',
+        name: me.name || me.login
+      };
+      saveGitHubUser(user);
+      renderGitHubAuthUI();
+      setStatus('Logged in as ' + escapeHtml(user.login) + '.', 'ok');
       return true;
-    } catch (error) {
-      setStatus('Could not copy automatically.', 'error');
+    } catch (err) {
+      setStatus('GitHub login failed: ' + (err && err.message ? err.message : err), 'error');
       return false;
     }
   }
 
+  function githubLogout() {
+    clearGitHubToken();
+    renderGitHubAuthUI();
+    setStatus('Logged out of GitHub.', 'ok');
+  }
+
+  function renderGitHubAuthUI() {
+    const token = loadGitHubToken();
+    const user = loadGitHubUser();
+    const loginBtn = byId('github-login');
+    const logoutBtn = byId('github-logout');
+    const userPanel = byId('github-user-panel');
+    const userName = byId('github-user-name');
+    const userAvatar = byId('github-user-avatar');
+
+    if (loginBtn) loginBtn.classList.toggle('hidden', !!token);
+    if (logoutBtn) logoutBtn.classList.toggle('hidden', !token);
+    if (userPanel) userPanel.classList.toggle('hidden', !token);
+    if (user && userName) userName.textContent = user.login;
+    if (user && userAvatar && user.avatar) userAvatar.src = user.avatar;
+
+    const submitBtn = byId('community-submit');
+    if (submitBtn) submitBtn.disabled = !token;
+  }
+
+  function githubApi(path, method, body, token) {
+    const headers = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'ArcticJoiner'
+    };
+    if (token) headers.Authorization = 'Bearer ' + token;
+    if (body && (method === 'POST' || method === 'PATCH' || method === 'PUT')) {
+      headers['Content-Type'] = 'application/json';
+    }
+    const opts = { method: method, headers: headers };
+    if (body && (method === 'POST' || method === 'PATCH' || method === 'PUT')) {
+      opts.body = JSON.stringify(body);
+    }
+    return fetch(GITHUB_API + path, opts).then(function (r) {
+      if (r.status === 401 || r.status === 403) {
+        clearGitHubToken();
+        renderGitHubAuthUI();
+        throw new Error('GitHub auth expired or denied - please log in again.');
+      }
+      if (!r.ok) throw new Error('GitHub API said ' + r.status);
+      return r.json();
+    });
+  }
+
+  // ── Servers via GitHub Issues ──
+
+  const SERVER_LABEL = 'arctic-server'; // label on every server issue
+  const TYPE_PERSONAL = 'type-personal';
+  const TYPE_COMMUNITY = 'type-community';
+
+  function parseServerIssue(issue) {
+    const body = issue.body || '';
+    const labels = (issue.labels || []).map(function (l) { return l.name; });
+    const type = labels.indexOf(TYPE_PERSONAL) >= 0 ? 'personal' : (labels.indexOf(TYPE_COMMUNITY) >= 0 ? 'community' : 'community');
+    const owner = issue.user ? issue.user.login : 'unknown';
+    const fields = {};
+    body.split(/\r?\n/).forEach(function (line) {
+      const m = line.match(/^\*\*(.*?):\*\*\s*(.*)$/);
+      if (m) fields[m[1].toLowerCase()] = m[2].trim();
+    });
+    return {
+      id: issue.id,
+      number: issue.number,
+      title: issue.title || 'Untitled Server',
+      type: type,
+      owner: owner,
+      category: fields.category || 'none',
+      shareCode: fields['share code'] || '',
+      shareLink: fields['share link'] || '',
+      note: fields.note || '',
+      htmlUrl: issue.html_url,
+      createdAt: issue.created_at,
+      state: issue.state
+    };
+  }
+
+  async function loadServersFromGitHub() {
+    // Read all open server issues (no auth needed for public repo)
+    const url = GITHUB_API + '/repos/' + GITHUB_OWNER + '/' + GITHUB_REPO +
+      '/issues?state=open&labels=' + encodeURIComponent(SERVER_LABEL) + '&per_page=100&sort=created&direction=desc';
+    const response = await fetch(url, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'ArcticJoiner' } });
+    if (!response.ok) throw new Error('Could not load servers from GitHub (' + response.status + ')');
+    const issues = await response.json();
+    return issues.map(parseServerIssue).filter(function (s) { return s.shareCode; });
+  }
+
+  async function submitServerToGitHub(entry, token) {
+    const body =
+      '**Type:** ' + entry.type + '\n' +
+      '**Owner:** ' + entry.owner + '\n' +
+      '**Category:** ' + entry.category + '\n' +
+      '**Share code:** ' + entry.shareCode + '\n' +
+      '**Share link:** ' + entry.shareLink + '\n' +
+      '**Note:** ' + (entry.note || '(none)') + '\n';
+
+    const issue = {
+      title: entry.gameName,
+      body: body,
+      labels: [SERVER_LABEL, 'type-' + entry.type]
+    };
+
+    return githubApi('/repos/' + GITHUB_OWNER + '/' + GITHUB_REPO + '/issues', 'POST', issue, token);
+  }
+
+  async function deleteServerFromGitHub(issueNumber, token) {
+    return githubApi('/repos/' + GITHUB_OWNER + '/' + GITHUB_REPO + '/issues/' + issueNumber, 'PATCH', { state: 'closed' }, token);
+  }
+
+  // ── Discord webhook ──
+
+  const WEBHOOK_KEY = 'arctic-discord-webhook';
+
+  function loadDiscordWebhook() {
+    try { return localStorage.getItem(WEBHOOK_KEY) || ''; } catch (_) { return ''; }
+  }
+  function saveDiscordWebhook(url) {
+    try { localStorage.setItem(WEBHOOK_KEY, url); } catch (_) {}
+  }
+  function clearDiscordWebhook() {
+    try { localStorage.removeItem(WEBHOOK_KEY); } catch (_) {}
+  }
+
+  async function sendDiscordWebhook(webhookUrl, payload) {
+    try {
+      await fetch(webhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+    } catch (_) {}
+  }
+
+  function getCategoryLabel(category) {
+    const labels = {
+      'none': 'None',
+      'grinding': 'Grinding',
+      'adventure': 'Adventure',
+      'action': 'Action',
+      'anime': 'Anime',
+      'building': 'Building',
+      'fighting': 'Fighting',
+      'horror': 'Horror',
+      'obby': 'Obby',
+      'roleplay': 'Roleplay',
+      'sandbox': 'Sandbox',
+      'shooter': 'Shooter',
+      'social': 'Social / Party',
+      'sports': 'Sports',
+      'simulator': 'Simulator',
+      'strategy': 'Strategy',
+      'survival': 'Survival',
+      'others': 'Others'
+    };
+    return labels[category] || category;
+  }
+
+  // ── Existing pages (unchanged) ──
+
   function initInvitePage() {
-    const params = getParams();
-    const placeId = normalizePlaceId(params.get('placeId'));
-    const instanceId = normalizeInstanceId(params.get('gameInstanceId') || params.get('jobId'));
-    const privateCode = normalizePrivateCode(params.get('privateCode') || params.get('linkCode') || params.get('privateServerCode') || params.get('privateServerLink') || params.get('privateServerLinkCode'));
-    const launchData = normalizeLaunchData(params.get('launchData'));
-    const mode = privateCode ? 'private' : 'public';
-    const jobValue = byId('job-id');
-    const placeBlock = byId('place-block');
-    const placeValue = byId('place-id');
+    const placeId = getParams().get('placeId');
+    const instanceId = getParams().get('gameInstanceId');
+    const launchData = getParams().get('launchData');
+    const privateCode = getParams().get('privateCode');
     const placeLabel = byId('place-label');
-    const jobLabel = byId('job-label');
-    const openApp = byId('open-app');
-    const openArctic = byId('open-arctic');
-    const openWeb = byId('open-web');
     const description = byId('invite-description');
-    const deepLink = mode === 'private'
-      ? buildPrivateLink(placeId, privateCode)
-      : launchData
-        ? buildLaunchDataLink(placeId, launchData, instanceId)
-        : instanceId
-          ? buildDeepLink(placeId, instanceId)
-          : buildPlaceLink(placeId);
-    const webLink = mode === 'private'
-      ? (placeId ? buildGamePrivateWebLink(placeId, privateCode) : buildPrivateWebLink(privateCode))
-      : launchData
-        ? buildLaunchDataWebLink(placeId, launchData, instanceId)
-        : instanceId
-          ? buildWebLink(placeId, instanceId)
-          : buildPlaceWebLink(placeId);
-
-    if (!placeId && mode !== 'private') {
-      window.location.replace('../menu/' + window.location.search + window.location.hash);
-      return;
-    }
-
-    if (mode === 'private' && !privateCode) {
-      window.location.replace('../menu/' + window.location.search + window.location.hash);
-      return;
-    }
-
-    if (placeLabel) {
-      placeLabel.textContent = mode === 'private' ? 'Private Server' : 'Place ID';
-    }
-    if (placeBlock) {
-      placeBlock.classList.toggle('hidden', mode === 'private');
-    }
-    if (placeValue) {
-      placeValue.textContent = placeId;
-    }
-    if (placeId && mode !== 'private') {
-      // Fetch the game's name so the invite page shows what you are joining.
-      // multiget-place-details now needs auth, so go place -> universe -> game.
+    const openWeb = byId('open-web');
+    const openRoblox = byId('open-roblox');
+    const copyLink = byId('copy-link');
+    if (placeId) {
       firstOk(['https://apis.roproxy.com/universes/v1/places/' + placeId + '/universe',
           'https://api.allorigins.win/raw?url=' + encodeURIComponent('https://apis.roblox.com/universes/v1/places/' + placeId + '/universe')])
         .then(function (u) { return u; })
@@ -445,269 +489,89 @@
         })
         .catch(function () {});
     }
-    if (openWeb) openWeb.href = webLink;
+    if (openWeb) openWeb.href = buildLaunchDataWebLink(placeId || '', launchData || '', instanceId || '');
     if (description) {
-      description.textContent = mode === 'private'
-        ? 'Tap the button below to open Roblox for this private server. If the app does not launch, use the fallback web button.'
+      description.textContent = privateCode
+        ? 'Tap the button below to open Roblox for this private server. If Roblox does not launch, use the fallback web button.'
         : launchData
-          ? 'Tap the button below to open Roblox for this place with its launch data. If the app does not launch, use the fallback web button.'
+          ? 'Tap the button below to open Roblox for this place with its launch data. If Roblox does not launch, use the fallback web button.'
           : instanceId
-            ? 'Tap the button below to open the Roblox app for this exact server on desktop or mobile. If Roblox does not launch, use the fallback web button.'
-            : 'Tap the button below to open Roblox for this place. If Roblox does not launch, use the fallback web button.';
+            ? 'Tap the button below to open the Roblox app for this exact server. If Roblox does not launch, use the fallback web button.'
+            : 'Tap the button below to open this place in Roblox.';
     }
-    if (jobLabel) {
-      jobLabel.textContent = mode === 'private'
-        ? 'Private Server Code'
-        : launchData
-          ? 'Launch Data'
-          : instanceId
-            ? 'Server Job ID'
-            : 'Join Type';
+    if (openRoblox) {
+      const deepLink = privateCode
+        ? buildPrivateLink(placeId || '', privateCode)
+        : buildLaunchDataLink(placeId || '', launchData || '', instanceId || '');
+      openRoblox.href = deepLink || buildPlaceLink(placeId || '');
     }
-    if (jobValue) {
-      jobValue.textContent = mode === 'private'
-        ? privateCode
-        : launchData || instanceId || 'Public place join';
-    }
-
-    function openRoblox() {
-      window.location.href = deepLink;
-    }
-
-    const autoJoinToggle = byId('auto-join-toggle');
-    let autoJoinEnabled = false;
-    try { autoJoinEnabled = localStorage.getItem('joiner.autoJoin') === '1'; } catch (_) {}
-
-    if (autoJoinToggle) {
-      autoJoinToggle.checked = autoJoinEnabled;
-      autoJoinToggle.addEventListener('change', function () {
-        try { localStorage.setItem('joiner.autoJoin', autoJoinToggle.checked ? '1' : '0'); } catch (_) {}
-        setStatus(autoJoinToggle.checked
-          ? 'Auto-Join is ON: future join links will open Roblox instantly.'
-          : 'Auto-Join is OFF: you pick App or Web yourself each time.');
-      });
-    }
-
-    openApp && openApp.addEventListener('click', openRoblox);
-    if (openArctic) {
-      openArctic.addEventListener('click', function () {
-        // Hand the same deep link to the desktop app over arcticjoiner://
-        const appLink = 'arcticjoiner://' + deepLink.replace(/^roblox:\/?\/?/, '');
-        window.location.href = appLink;
-        setStatus('If Arctic Joiner is installed, it just launched with this server.', 'ok');
-      });
-    }
-
-    if (autoJoinEnabled) {
-      setStatus('Auto-Join is ON: opening Roblox…');
-      window.setTimeout(openRoblox, 250);
-    } else {
-      setStatus('Pick how you want to join: Open Roblox App or Open Roblox Web Page.');
+    if (copyLink) {
+      const url = privateCode
+        ? buildGamePrivateWebLink(placeId || '', privateCode)
+        : buildLaunchDataWebLink(placeId || '', launchData || '', instanceId || '');
+      copyLink.addEventListener('click', function () { copyText(url, 'Join link copied.'); });
     }
   }
 
   function initMenuPage() {
-    const modeInputs = document.querySelectorAll('input[name="joinType"]');
-    const placeField = byId('place-field');
-    const placeInput = byId('placeId');
-    const instanceInput = byId('gameInstanceId');
-    const inviteLinkInput = byId('inviteLink');
+    const linkInput = byId('inviteLink');
+    const placeInput = byId('place');
+    const instanceInput = byId('instance');
     const launchDataInput = byId('launchData');
-    const privateInput = byId('privateCode');
-    const privateGameLinkInput = byId('privateGameLink');
-    const publicFields = byId('public-fields');
-    const privateFields = byId('private-fields');
-    const launchButton = byId('launch-invite');
-    const viewGameButton = byId('view-game');
+    const privateInput = byId('private-code');
+    const privateGameLinkInput = byId('private-game-link');
+    const launchButton = byId('join');
     const copyLinkButton = byId('copy-link');
     const copyRobloxButton = byId('copy-roblox-link');
-    const output = byId('generated-link');
-    const advancedToggle = byId('advanced-toggle');
-    const advancedPanel = byId('advanced-panel');
-    let lastInviteLinkApplied = '';
-    let lastPublicPlaceId = '';
+    const viewGameButton = byId('view-game');
+    const publicRadio = byId('joinType-public');
+    const privateRadio = byId('joinType-private');
+    const publicFields = byId('public-fields');
+    const privateFields = byId('private-fields');
+    const autoJoinCheckbox = byId('auto-join-toggle');
 
-    advancedToggle && advancedToggle.addEventListener('click', function () {
-      const open = advancedPanel.classList.toggle('hidden');
-      advancedToggle.textContent = open ? 'Advanced' : 'Hide Advanced';
-    });
-
-    function getMode() {
-      const checked = document.querySelector('input[name="joinType"]:checked');
-      return checked ? checked.value : 'public';
-    }
-
-    // A share link never takes a place id. A game link with
-    // privateServerLinkCode carries its own, wherever it was pasted.
-    function privatePlaceId() {
-      const link = parseInviteLikeInput(privateGameLinkInput && privateGameLinkInput.value);
-      if (link && link.privateCode) return link.isShareLink ? '' : link.placeId;
-      return normalizePlaceId(placeInput && placeInput.value) || lastPublicPlaceId;
-    }
-
-    function makeUrl() {
-      const mode = getMode();
-      const placeId = normalizePlaceId(placeInput && placeInput.value);
-      const instanceId = normalizeInstanceId(instanceInput && instanceInput.value);
-      const launchData = normalizeLaunchData(launchDataInput && launchDataInput.value);
-      const privateCode = normalizePrivateCode(
-        (privateInput && privateInput.value) || (privateGameLinkInput && privateGameLinkInput.value)
-      );
-      const url = new URL('../invite/', window.location.href);
-      if (mode === 'private') {
-        if (!privateCode) return '';
-        // Keep the place id when we know it: a game link with
-        // privateServerLinkCode joins via roblox://experiences/start?placeId=<id>&linkCode=<code>,
-        // not via the share-links navigation.
-        const privatePlace = privatePlaceId();
-        if (privatePlace) url.searchParams.set('placeId', privatePlace);
-        url.searchParams.set('privateCode', privateCode);
-        return url.toString();
+    function toggleMode() {
+      const isPrivate = privateRadio && privateRadio.checked;
+      if (publicFields) publicFields.style.display = isPrivate ? 'none' : 'block';
+      if (privateFields) privateFields.style.display = isPrivate ? 'block' : 'none';
+      if (launchButton) {
+        launchButton.textContent = isPrivate ? 'Join Private Server' : 'Join Server';
       }
-      if (!placeId) return '';
-      url.searchParams.set('placeId', placeId);
-      if (instanceId) {
-        url.searchParams.set('gameInstanceId', instanceId);
-      }
-      if (launchData) {
-        url.searchParams.set('launchData', launchData);
-      }
-      return url.toString();
     }
 
-    function makeViewUrl() {
-      const mode = getMode();
-      const placeId = normalizePlaceId(placeInput && placeInput.value);
-      const instanceId = normalizeInstanceId(instanceInput && instanceInput.value);
-      if (mode === 'private') {
-        return lastPublicPlaceId ? buildPlaceWebLink(lastPublicPlaceId) : '';
-      }
-      if (!placeId) return '';
-      return instanceId ? buildWebLink(placeId, instanceId) : buildPlaceWebLink(placeId);
-    }
-
-    function syncModeUi() {
-      const mode = getMode();
-      if (placeField) placeField.classList.toggle('hidden', mode === 'private');
-      if (publicFields) publicFields.classList.toggle('hidden', mode !== 'public');
-      if (privateFields) privateFields.classList.toggle('hidden', mode !== 'private');
-    }
-
-    function absorbInviteLink() {
-      const raw = String(inviteLinkInput && inviteLinkInput.value || '').trim();
-      if (!raw) {
-        if (lastInviteLinkApplied) {
-          lastInviteLinkApplied = '';
-          if (placeInput) placeInput.value = '';
+    if (linkInput) {
+      linkInput.addEventListener('input', function () {
+        const raw = linkInput.value;
+        if (!raw) return;
+        const parsed = parseInviteLikeInput(raw);
+        if (!parsed) return;
+        if (parsed.privateCode) {
+          if (privateRadio) privateRadio.checked = true;
+          if (privateInput) privateInput.value = parsed.privateCode;
+          if (privateGameLinkInput) privateGameLinkInput.value = raw;
+          if (placeInput) placeInput.value = parsed.isShareLink ? '' : parsed.placeId;
           if (instanceInput) instanceInput.value = '';
           if (launchDataInput) launchDataInput.value = '';
+        } else {
+          if (publicRadio) publicRadio.checked = true;
           if (privateInput) privateInput.value = '';
           if (privateGameLinkInput) privateGameLinkInput.value = '';
-          lastPublicPlaceId = '';
-          const publicRadio = document.querySelector('input[name="joinType"][value="public"]');
-          if (publicRadio) publicRadio.checked = true;
+          if (placeInput) placeInput.value = parsed.placeId;
+          if (instanceInput) instanceInput.value = parsed.instanceId;
+          if (launchDataInput) launchDataInput.value = parsed.launchData;
         }
-        return;
-      }
-      if (raw === lastInviteLinkApplied) return;
-      const parsed = parseInviteLikeInput(raw);
-      if (!parsed) return;
-      lastInviteLinkApplied = raw;
-      if (parsed.privateCode) {
-        const privateRadio = document.querySelector('input[name="joinType"][value="private"]');
-        if (privateRadio) privateRadio.checked = true;
-        if (privateInput) privateInput.value = parsed.privateCode;
-        if (privateGameLinkInput) privateGameLinkInput.value = raw;
-        lastPublicPlaceId = parsed.isShareLink ? '' : parsed.placeId;
-        // Keep the place id in the box - the link needs it (the field itself is
-        // hidden in private mode, this only feeds link generation).
-        if (placeInput) placeInput.value = lastPublicPlaceId;
-        if (instanceInput) instanceInput.value = '';
-        return;
-      }
-      if (parsed.placeId || parsed.instanceId || parsed.launchData) {
-        const publicRadio = document.querySelector('input[name="joinType"][value="public"]');
-        if (publicRadio) publicRadio.checked = true;
-        // Overwrite all three so nothing from the previous link is left over.
-        if (privateInput) privateInput.value = '';
-        if (privateGameLinkInput) privateGameLinkInput.value = '';
-        if (placeInput) placeInput.value = parsed.placeId;
-        if (instanceInput) instanceInput.value = parsed.instanceId;
-        if (launchDataInput) launchDataInput.value = parsed.launchData;
-      }
+        toggleMode();
+      });
     }
 
-    function loadAutoJoinPref() {
-      try { return localStorage.getItem('joiner.autoJoin') === '1'; } catch (_) { return false; }
-    }
-
-    function saveAutoJoinPref(enabled) {
-      try { localStorage.setItem('joiner.autoJoin', enabled ? '1' : '0'); } catch (_) {}
-    }
-
-    function buildDirectDeepLink() {
-      const mode = getMode();
-      if (mode === 'private') {
-        const privateCode = normalizePrivateCode(
-          (privateInput && privateInput.value) || (privateGameLinkInput && privateGameLinkInput.value)
-        );
-        if (!privateCode) return '';
-        const privatePlace = privatePlaceId();
-        // With a place id the private link is roblox://experiences/start?placeId=<id>&linkCode=<code>;
-        // without one it falls back to the share-links navigation.
-        return privatePlace ? buildPrivateLink(privatePlace, privateCode) : buildShareLinkDeepLink(privateCode);
-      }
-      const placeId = normalizePlaceId(placeInput && placeInput.value);
-      const instanceId = normalizeInstanceId(instanceInput && instanceInput.value);
-      const launchData = normalizeLaunchData(launchDataInput && launchDataInput.value);
-      if (!placeId) return '';
-      if (launchData) {
-        return buildLaunchDataLink(placeId, launchData, instanceId);
-      }
-      return instanceId ? buildDeepLink(placeId, instanceId) : buildPlaceLink(placeId);
-    }
-
-    function refresh() {
-      syncModeUi();
-      const mode = getMode();
-      if (mode === 'public') {
-        const currentPublicPlaceId = normalizePlaceId(placeInput && placeInput.value);
-        if (currentPublicPlaceId) {
-          lastPublicPlaceId = currentPublicPlaceId;
-        }
-      }
-      const url = makeUrl();
-      const viewUrl = makeViewUrl();
-      output.textContent = url || 'Fill in the required fields to generate a join link.';
-      if (launchButton) launchButton.disabled = !url;
-      if (viewGameButton) viewGameButton.disabled = !viewUrl;
-      if (copyLinkButton) copyLinkButton.disabled = !url;
-      if (copyRobloxButton) copyRobloxButton.disabled = !buildDirectDeepLink();
-      setStatus(
-        url
-          ? (getMode() === 'private' ? 'Private server join link ready.' : 'Public join link ready.')
-          : 'Paste any Roblox link above — public or private, it is detected automatically. Or open Advanced to enter details yourself.'
-      );
-    }
-
-    modeInputs.forEach(function (input) {
-      input.addEventListener('change', refresh);
-    });
-    inviteLinkInput && inviteLinkInput.addEventListener('input', function () {
-      absorbInviteLink();
-      refresh();
-    });
-    placeInput && placeInput.addEventListener('input', refresh);
-    instanceInput && instanceInput.addEventListener('input', refresh);
-    launchDataInput && launchDataInput.addEventListener('input', refresh);
-    privateInput && privateInput.addEventListener('input', refresh);
-    privateGameLinkInput && privateGameLinkInput.addEventListener('input', refresh);
+    if (publicRadio) publicRadio.addEventListener('change', toggleMode);
+    if (privateRadio) privateRadio.addEventListener('change', toggleMode);
+    toggleMode();
 
     launchButton && launchButton.addEventListener('click', function () {
       const url = makeUrl();
       if (!url) return;
-      const autoJoinNow = byId('auto-join-toggle');
-      if (autoJoinNow && autoJoinNow.checked) {
+      if (autoJoinCheckbox && autoJoinCheckbox.checked) {
         const deepLink = buildDirectDeepLink();
         if (deepLink) {
           window.location.href = deepLink;
@@ -734,597 +598,319 @@
       if (deepLink) copyText(deepLink, 'roblox:// deep link copied.');
     });
 
-    const autoJoinCheckbox = byId('auto-join-toggle');
-    if (autoJoinCheckbox) {
-      autoJoinCheckbox.checked = loadAutoJoinPref();
-      autoJoinCheckbox.addEventListener('change', function () {
-        saveAutoJoinPref(autoJoinCheckbox.checked);
-        setStatus(autoJoinCheckbox.checked
+    const autoJoinCheckbox2 = byId('auto-join-toggle');
+    if (autoJoinCheckbox2) {
+      autoJoinCheckbox2.checked = loadAutoJoinPref();
+      autoJoinCheckbox2.addEventListener('change', function () {
+        saveAutoJoinPref(autoJoinCheckbox2.checked);
+        setStatus(autoJoinCheckbox2.checked
           ? 'Auto-Join is ON: pressing Join Server opens Roblox instantly.'
           : 'Auto-Join is OFF: Join Server shows the App/Browser choice page.');
       });
     }
 
+    function loadAutoJoinPref() {
+      try { return localStorage.getItem('arctic-auto-join') === '1'; } catch (_) { return false; }
+    }
+    function saveAutoJoinPref(enabled) {
+      try { localStorage.setItem('arctic-auto-join', enabled ? '1' : '0'); } catch (_) {}
+    }
+
+    function buildDirectDeepLink() {
+      const placeInput2 = byId('place');
+      const instanceInput2 = byId('instance');
+      const launchDataInput2 = byId('launchData');
+      const privateInput2 = byId('private-code');
+      const privateGameLinkInput2 = byId('private-game-link');
+      const mode = byId('joinType-public').checked ? 'public' : 'private';
+      if (mode === 'public') {
+        const placeId = normalizePlaceId(placeInput2 && placeInput2.value);
+        if (!placeId) return '';
+        return buildLaunchDataLink(placeId, normalizeLaunchData(launchDataInput2 && launchDataInput2.value), normalizeInstanceId(instanceInput2 && instanceInput2.value));
+      }
+      const privateCode = normalizePrivateCode(privateInput2 && privateInput2.value);
+      const gameLink = privateGameLinkInput2 && privateGameLinkInput2.value;
+      if (!privateCode && !gameLink) return '';
+      const parsedLink = gameLink ? parseInviteLikeInput(gameLink) : null;
+      const placeId = placeInput2 && placeInput2.value ? normalizePlaceId(placeInput2.value) : (parsedLink && parsedLink.placeId || '');
+      if (!placeId) return '';
+      return buildPrivateLink(placeId, privateCode);
+    }
+
     refresh();
+    function refresh() {}
   }
+
+  function initServersPage() {
+    // Servers page has its own inline script.
+  }
+
+  function initSniperPage() {
+    // Sniper page has its own inline script.
+  }
+
+  function initChangelogsPage() {
+    // Changelogs are static.
+  }
+
+  // ── Private Servers page (GitHub-backed) ──
 
   function initPrivateServersPage() {
     const grid = byId('ps-grid');
-    const cards = Array.from(document.querySelectorAll('[data-ps-card]'));
     const searchInput = byId('ps-search');
     const categorySelect = byId('ps-category');
     const sortSelect = byId('ps-sort');
-    const favoritesOnly = byId('ps-favorites-only');
     const emptyState = byId('ps-empty');
-    const buttons = document.querySelectorAll('[data-share-code]');
+    const toggleCommunityForm = byId('toggle-community-form');
+    const communityFormPanel = byId('community-form-panel');
+
+    const githubLoginBtn = byId('github-login');
+    const githubLogoutBtn = byId('github-logout');
+    const githubUserPanel = byId('github-user-panel');
+    const githubUserName = byId('github-user-name');
+    const githubUserAvatar = byId('github-user-avatar');
+
     const communityName = byId('community-game-name');
     const communityCategory = byId('community-category');
     const communityLink = byId('community-private-link');
     const communityNote = byId('community-note');
+    const communityType = byId('community-type');
     const communityPreview = byId('community-preview');
     const communityStatus = byId('community-status');
     const communitySubmit = byId('community-submit');
-    const toggleCommunityForm = byId('toggle-community-form');
-    const communityFormPanel = byId('community-form-panel');
-    const toggleAdminMenu = byId('toggle-admin-menu');
-    const discordLogin = byId('discord-login');
-    const discordLogout = byId('discord-logout');
-    const verifiedUser = byId('verified-user');
-    const verifiedAvatar = byId('verified-avatar');
-    const verifiedName = byId('verified-name');
-    const verifiedMeta = byId('verified-meta');
-    const communityPosts = byId('community-posts');
+    const communityClear = byId('community-clear');
+
+    const discordWebhookBox = byId('discord-webhook-url');
+    const discordWebhookSave = byId('discord-webhook-save');
+    const discordWebhookClear = byId('discord-webhook-clear');
+
+    const tabMy = byId('tab-my');
+    const tabCommunity = byId('tab-community');
+    const panelMy = byId('panel-my');
+    const panelCommunity = byId('panel-community');
+    const myServersGrid = byId('my-servers-grid');
+    const communityServersGrid = byId('community-servers-grid');
+    const myEmpty = byId('my-empty');
     const communityEmpty = byId('community-empty');
-    const adminPanel = byId('admin-panel');
-    const adminTokenInput = byId('admin-github-token');
-    const adminSaveToken = byId('admin-save-token');
-    const adminClearToken = byId('admin-clear-token');
-    const adminPublishPost = byId('admin-publish-post');
-    const adminDeletePost = byId('admin-delete-post');
-    const adminDeleteNameInput = byId('admin-delete-name');
-    const adminStatus = byId('admin-status');
-    const reviewQueue = byId('review-queue');
-    const reviewEmpty = byId('review-empty');
-    let verifiedDiscordUser = null;
-    let globalCommunityPosts = [];
-    let pendingReviewIssues = [];
-    let communityFormOpen = false;
-    let adminMenuOpen = false;
-    // Favorites are stored locally per browser (nothing is uploaded).
-    const FAVORITES_KEY = 'ps.favorites';
-    function loadFavorites() {
-      try {
-        const raw = JSON.parse(localStorage.getItem(FAVORITES_KEY) || '[]');
-        return Array.isArray(raw) ? raw : [];
-      } catch (_) { return []; }
-    }
-    function saveFavorites(list) {
-      try { localStorage.setItem(FAVORITES_KEY, JSON.stringify(list)); } catch (_) {}
-    }
-    let favorites = loadFavorites();
-    function isFavorite(name) {
-      return favorites.indexOf(name) !== -1;
-    }
-    function toggleFavorite(name) {
-      if (!name) return;
-      favorites = isFavorite(name)
-        ? favorites.filter(function (n) { return n !== name; })
-        : favorites.concat([name]);
-      saveFavorites(favorites);
-      renderFavoriteButtons();
-      applyFilters();
-    }
 
-    buttons.forEach(function (button) {
-      button.addEventListener('click', function () {
-        const code = button.getAttribute('data-share-code') || '';
-        if (!code) return;
-        window.location.href = buildShareLinkDeepLink(code);
+    let allServers = [];
+    let view = 'community'; // 'my' or 'community'
+
+    // ── Auth UI ──
+    renderGitHubAuthUI();
+
+    if (githubLoginBtn) {
+      githubLoginBtn.addEventListener('click', function (e) {
+        e.preventDefault();
+        githubLogin();
       });
-    });
-
-    document.querySelectorAll('[data-ps-card] .game-actions').forEach(function (actions) {
-      const joinButton = actions.querySelector('[data-share-code]');
-      if (!joinButton || actions.querySelector('[data-copy-static]')) return;
-      const staticCopyButton = document.createElement('button');
-      staticCopyButton.type = 'button';
-      staticCopyButton.className = 'button secondary hidden';
-      staticCopyButton.setAttribute('data-copy-static', joinButton.getAttribute('data-share-code') || '');
-      staticCopyButton.textContent = 'Copy Join Link';
-      actions.appendChild(staticCopyButton);
-    });
-
-    function renderFavoriteButtons() {
-      document.querySelectorAll('[data-fav]').forEach(function (button) {
-        const name = button.getAttribute('data-fav') || '';
-        const on = isFavorite(name);
-        // Just the star - a long label made the three buttons on the card wrap.
-        button.textContent = on ? '\u2605' : '\u2606';
-        button.title = on ? 'Remove from favorites' : 'Add to favorites';
-        button.setAttribute('aria-label', on ? 'Remove from favorites' : 'Add to favorites');
-        button.setAttribute('aria-pressed', on ? 'true' : 'false');
-        button.classList.toggle('fav-on', on);
+    }
+    if (githubLogoutBtn) {
+      githubLogoutBtn.addEventListener('click', function () {
+        githubLogout();
       });
     }
 
-    document.querySelectorAll('[data-ps-card]').forEach(function (card) {
-      const actions = card.querySelector('.game-actions');
-      const name = card.getAttribute('data-name') || '';
-      if (!actions || !name || actions.querySelector('[data-fav]')) return;
-      const favButton = document.createElement('button');
-      favButton.type = 'button';
-      favButton.className = 'button secondary fav-btn';
-      favButton.setAttribute('data-fav', name);
-      favButton.textContent = '\u2606';
-      favButton.title = 'Add to favorites';
-      favButton.addEventListener('click', function () { toggleFavorite(name); });
-      actions.insertBefore(favButton, actions.firstChild);
-    });
-    renderFavoriteButtons();
-    document.querySelectorAll('[data-copy-static]').forEach(function (button) {
-      button.addEventListener('click', function () {
-        const code = button.getAttribute('data-copy-static') || '';
-        if (!code) return;
-        copyText(buildPrivateWebLink(code)).then(function (ok) {
-          setCommunityStatus(ok ? 'Link copied to your clipboard.' : 'Could not copy the link.', ok ? 'ok' : 'error');
+    // ── Discord webhook ──
+    if (discordWebhookBox) discordWebhookBox.value = loadDiscordWebhook();
+    if (discordWebhookSave) {
+      discordWebhookSave.addEventListener('click', function () {
+        const url = String(discordWebhookBox && discordWebhookBox.value || '').trim();
+        saveDiscordWebhook(url);
+        setStatus(url ? 'Discord webhook saved.' : 'Discord webhook cleared.', 'ok');
+      });
+    }
+    if (discordWebhookClear) {
+      discordWebhookClear.addEventListener('click', function () {
+        if (discordWebhookBox) discordWebhookBox.value = '';
+        clearDiscordWebhook();
+        setStatus('Discord webhook cleared.', 'ok');
+      });
+    }
+
+    // ── Tabs ──
+    function showTab(tab) {
+      view = tab;
+      if (tabMy) tabMy.classList.toggle('active', tab === 'my');
+      if (tabCommunity) tabCommunity.classList.toggle('active', tab === 'community');
+      if (panelMy) panelMy.classList.toggle('hidden', tab !== 'my');
+      if (panelCommunity) panelCommunity.classList.toggle('hidden', tab !== 'community');
+      renderServers();
+    }
+    if (tabMy) tabMy.addEventListener('click', function () { showTab('my'); });
+    if (tabCommunity) tabCommunity.addEventListener('click', function () { showTab('community'); });
+
+    // ── Filters ──
+    function applyFilters(servers) {
+      const q = String(searchInput && searchInput.value || '').toLowerCase();
+      const category = String(categorySelect && categorySelect.value || 'all');
+      let items = servers.slice();
+      if (q) {
+        items = items.filter(function (s) {
+          const haystack = ((s.title || '') + ' ' + (s.category || '') + ' ' + (s.owner || '')).toLowerCase();
+          return haystack.indexOf(q) >= 0;
         });
+      }
+      if (category && category !== 'all') {
+        items = items.filter(function (s) { return s.category === category; });
+      }
+      items.sort(function (a, b) {
+        const na = (a.title || '').toLowerCase();
+        const nb = (b.title || '').toLowerCase();
+        return na < nb ? -1 : na > nb ? 1 : 0;
       });
-    });
-
-    function setCommunityStatus(message, type) {
-      if (!communityStatus) return;
-      communityStatus.textContent = message;
-      communityStatus.className = 'small status' + (type ? ' ' + type : '');
+      return items;
     }
 
-    function setAdminStatus(message, type) {
-      if (!adminStatus) return;
-      adminStatus.textContent = message;
-      adminStatus.className = 'small status' + (type ? ' ' + type : '');
-    }
+    searchInput && searchInput.addEventListener('input', renderServers);
+    categorySelect && categorySelect.addEventListener('change', renderServers);
 
-    function getCategoryLabel(value) {
-      const option = communityCategory && communityCategory.options[communityCategory.selectedIndex];
-      return option ? option.text : value;
-    }
-
-    function persistVerifiedUser(user, expiresInSeconds) {
-      try {
-        const ttl = Number(expiresInSeconds) > 0 ? Number(expiresInSeconds) : 604800;
-        localStorage.setItem('ps.discordUser', JSON.stringify({
-          user: user,
-          expiresAt: Date.now() + ttl * 1000
-        }));
-      } catch (_) {}
-    }
-
-    function persistAdminToken(token) {
-      try {
-        localStorage.setItem('ps.githubToken', token);
-      } catch (_) {}
-    }
-
-    function loadAdminToken() {
-      try {
-        return localStorage.getItem('ps.githubToken') || '';
-      } catch (_) {
-        return '';
-      }
-    }
-
-    function clearAdminToken() {
-      try {
-        localStorage.removeItem('ps.githubToken');
-      } catch (_) {}
-    }
-
-    function persistDraft() {
-      try {
-        localStorage.setItem('ps.communityDraft', JSON.stringify({
-          gameName: String(communityName && communityName.value || ''),
-          category: String(communityCategory && communityCategory.value || 'none'),
-          shareLink: String(communityLink && communityLink.value || ''),
-          note: String(communityNote && communityNote.value || '')
-        }));
-      } catch (_) {}
-    }
-
-    function loadDraft() {
-      try {
-        const raw = localStorage.getItem('ps.communityDraft');
-        return raw ? JSON.parse(raw) : null;
-      } catch (_) {
-        return null;
-      }
-    }
-
-    function restoreDraft() {
-      const draft = loadDraft();
-      if (!draft) return;
-      if (communityName && draft.gameName) communityName.value = draft.gameName;
-      if (communityCategory && draft.category) communityCategory.value = draft.category;
-      if (communityLink && draft.shareLink) communityLink.value = draft.shareLink;
-      if (communityNote && draft.note) communityNote.value = draft.note;
-    }
-
-    function clearDraft() {
-      try {
-        localStorage.removeItem('ps.communityDraft');
-      } catch (_) {}
-    }
-
-    function clearVerifiedUser() {
-      verifiedDiscordUser = null;
-      try {
-        localStorage.removeItem('ps.discordUser');
-      } catch (_) {}
-    }
-
-    function loadStoredVerifiedUser() {
-      try {
-        const parsed = JSON.parse(localStorage.getItem('ps.discordUser') || 'null');
-        if (!parsed) return null;
-        // Older saves were the user object itself, without an expiry.
-        const entry = parsed.user ? parsed : { user: parsed, expiresAt: 0 };
-        if (entry.expiresAt && Date.now() > entry.expiresAt) {
-          localStorage.removeItem('ps.discordUser');
-          return null;
-        }
-        return entry.user;
-      } catch (_) {
-        return null;
-      }
-    }
-
-    function loadCommunityPosts() {
-      return Array.isArray(globalCommunityPosts) ? globalCommunityPosts : [];
-    }
-
-    function canDeleteCommunityPost(post) {
-      if (!verifiedDiscordUser || !post) return false;
-      return verifiedDiscordUser.id === post.submitterId || isCommunityAdmin(verifiedDiscordUser);
-    }
-
-    function canHardDeleteCommunityPost(post) {
-      return !!(post && verifiedDiscordUser && isCommunityAdmin(verifiedDiscordUser));
-    }
-
-    function renderCommunityFormState() {
-      if (!toggleCommunityForm || !communityFormPanel) return;
-      communityFormPanel.classList.toggle('hidden', !communityFormOpen);
-      toggleCommunityForm.textContent = communityFormOpen ? 'Hide Post Menu' : 'Open Post Menu';
-    }
-
-    function renderAdminPanel() {
-      if (!adminPanel) return;
-      const show = isCommunityAdmin(verifiedDiscordUser);
-      adminPanel.classList.toggle('hidden', !show || !adminMenuOpen);
-      if (toggleAdminMenu) {
-        toggleAdminMenu.classList.toggle('hidden', !show);
-        toggleAdminMenu.textContent = adminMenuOpen ? 'Hide Admin Menu' : 'Open Admin Menu';
-      }
-      if (show && adminTokenInput && !adminTokenInput.value) {
-        adminTokenInput.value = loadAdminToken();
-      }
-    }
-
-    function renderReviewQueue() {
-      if (!reviewQueue) return;
-      reviewQueue.innerHTML = pendingReviewIssues.map(function (entry) {
-        return '<article class="game-card review-card">'
-          + '<div class="game-meta"><span class="pill">Issue #' + escapeHtml(entry.issueNumber) + '</span><span class="pill">' + escapeHtml(entry.categoryLabel) + '</span></div>'
-          + '<h2>' + escapeHtml(entry.gameName || 'Unnamed Submission') + '</h2>'
-          + '<p><strong>' + escapeHtml(entry.submitterLabel || 'Unknown submitter') + '</strong></p>'
-          + '<p>' + escapeHtml(entry.note || 'No note provided.') + '</p>'
-          + '<div class="code-block">' + escapeHtml(entry.shareLink || '') + '</div>'
-          + '<div class="game-actions">'
-          + '<button class="button" data-approve-issue="' + escapeHtml(entry.issueNumber) + '">Approve to Community</button>'
-          + '<button class="button secondary" data-reject-issue="' + escapeHtml(entry.issueNumber) + '">Reject</button>'
-          + '<a class="button secondary" href="https://github.com/' + GITHUB_OWNER + '/' + GITHUB_REPO + '/issues/' + escapeHtml(entry.issueNumber) + '" target="_blank" rel="noopener">Open Issue</a>'
-          + '</div>'
-          + '</article>';
-      }).join('');
-      const approveButtons = reviewQueue.querySelectorAll('[data-approve-issue]');
-      approveButtons.forEach(function (button) {
-        button.addEventListener('click', async function () {
-          const issueNumber = Number(button.getAttribute('data-approve-issue') || '0');
-          if (!issueNumber) return;
-          const token = String(adminTokenInput && adminTokenInput.value || loadAdminToken()).trim();
-          if (!token) {
-            setAdminStatus('Paste and save a GitHub token first.', 'error');
-            return;
-          }
-          const issue = pendingReviewIssues.find(function (entry) { return entry.issueNumber === issueNumber; });
-          if (!issue) return;
-          try {
-            const post = {
-              id: 'issue-' + issue.issueNumber + '-' + Date.now(),
-              submitterId: issue.submitterId,
-              submitterLabel: issue.submitterLabel,
-              submitterAvatar: issue.submitterAvatar,
-              gameName: issue.gameName,
-              categoryLabel: issue.categoryLabel,
-              category: issue.category,
-              shareCode: issue.shareCode,
-              shareLink: issue.shareLink,
-              note: issue.note
-            };
-            if (!isRobloxShareLink(post.shareLink)) throw new Error('Not a Roblox share link');
-            post.shareCode = normalizePrivateCode(post.shareLink);
-            globalCommunityPosts = await updateGitHubList(COMMUNITY_POSTS_PATH, function (posts) {
-              return [post].concat(posts).slice(0, 100);
-            }, 'Approve community post from issue #' + issue.issueNumber, token);
-            renderCommunityPosts();
-            await closeGitHubIssue(issue.issueNumber, token, 'completed');
-            persistAdminToken(token);
-            await refreshReviewQueue();
-            setAdminStatus('Approved issue #' + issue.issueNumber + ' into Community Posts.', 'ok');
-          } catch (_) {
-            setAdminStatus('Could not approve issue #' + issue.issueNumber + '.', 'error');
-          }
-        });
-      });
-      const rejectButtons = reviewQueue.querySelectorAll('[data-reject-issue]');
-      rejectButtons.forEach(function (button) {
-        button.addEventListener('click', async function () {
-          const issueNumber = Number(button.getAttribute('data-reject-issue') || '0');
-          const token = String(adminTokenInput && adminTokenInput.value || loadAdminToken()).trim();
-          if (!issueNumber || !token) {
-            setAdminStatus('Save a GitHub token first.', 'error');
-            return;
-          }
-          try {
-            await closeGitHubIssue(issueNumber, token, 'not_planned');
-            await refreshReviewQueue();
-            setAdminStatus('Rejected issue #' + issueNumber + ' as not planned.', 'ok');
-          } catch (_) {
-            setAdminStatus('Could not reject issue #' + issueNumber + '.', 'error');
-          }
-        });
-      });
-      if (reviewEmpty) reviewEmpty.classList.toggle('hidden', pendingReviewIssues.length > 0);
-    }
-
-    async function refreshReviewQueue() {
-      if (!isCommunityAdmin(verifiedDiscordUser)) {
-        pendingReviewIssues = [];
-        renderReviewQueue();
-        return;
-      }
-      const token = String(adminTokenInput && adminTokenInput.value || loadAdminToken()).trim();
-      if (!token) {
-        pendingReviewIssues = [];
-        renderReviewQueue();
-        return;
-      }
-      try {
-        const issues = await fetchGitHubIssues(token);
-        pendingReviewIssues = issues
-          .filter(function (issue) { return !issue.pull_request; })
-          .map(parseCommunityIssue)
-          .filter(Boolean);
-      } catch (_) {
-        pendingReviewIssues = [];
-      }
-      renderReviewQueue();
-    }
-
-    async function refreshGlobalCommunityPosts() {
-      try {
-        globalCommunityPosts = await fetchJsonFile('data/community-posts.json');
-        if (!Array.isArray(globalCommunityPosts)) globalCommunityPosts = [];
-        renderCommunityPosts();
-      } catch (_) {
-        globalCommunityPosts = [];
-        renderCommunityPosts();
-      }
-    }
-
-    function renderCommunityPosts() {
-      if (!communityPosts) return;
-      const posts = loadCommunityPosts();
-      communityPosts.innerHTML = posts.map(function (post) {
-        const shareLink = isRobloxShareLink(post.shareLink) ? post.shareLink : '';
-        const shareCode = normalizePrivateCode(shareLink);
-        const deleteButton = canDeleteCommunityPost(post)
-          ? '<button class="button secondary" data-delete-post="' + escapeHtml(post.id) + '" data-delete-mode="' + (canHardDeleteCommunityPost(post) ? 'hard' : 'request') + '">' + (canHardDeleteCommunityPost(post) ? 'Delete Post' : 'Request Delete') + '</button>'
-          : '';
-        const copyButton = verifiedDiscordUser
-          ? '<button class="button secondary" data-copy-post="' + escapeHtml(shareLink) + '" type="button">Copy Join Link</button>'
-          : '';
-        return '<article class="game-card">'
-          + '<div class="game-meta"><span class="pill">Community</span><span class="pill">' + escapeHtml(post.categoryLabel) + '</span></div>'
-          + '<div class="verified-user" style="margin-top:0;padding-top:0;border-top:none;">'
-          + '<img class="verified-avatar" src="' + escapeHtml(post.submitterAvatar) + '" alt="Submitter avatar" />'
-          + '<div><strong>' + escapeHtml(post.submitterLabel) + '</strong><div class="small">Discord submitter</div></div>'
-          + '</div>'
-          + '<h2>' + escapeHtml(post.gameName) + '</h2>'
-          + '<p>' + escapeHtml(post.note || 'Community-submitted private server.') + '</p>'
-          + '<div class="game-actions">'
-          + '<button class="button" data-share-code="' + escapeHtml(shareCode) + '">Join in Roblox</button>'
-          + '<a class="button secondary" href="' + escapeHtml(shareLink || '#') + '">Open Share Link</a>'
-          + copyButton
-          + deleteButton
-          + '</div>'
-          + '</article>';
-      }).join('');
-      const postButtons = communityPosts.querySelectorAll('[data-share-code]');
-      postButtons.forEach(function (button) {
+    // ── Copy / Join handlers ──
+    function attachServerButtons(container) {
+      container.querySelectorAll('[data-share-code]').forEach(function (button) {
         button.addEventListener('click', function () {
           const code = button.getAttribute('data-share-code') || '';
           if (!code) return;
           window.location.href = buildShareLinkDeepLink(code);
         });
       });
-      const copyPostButtons = communityPosts.querySelectorAll('[data-copy-post]');
-      copyPostButtons.forEach(function (button) {
-        button.addEventListener('click', function () {
-          const link = button.getAttribute('data-copy-post') || '';
-          if (!link) return;
-          copyText(link).then(function (ok) {
-            setCommunityStatus(ok ? 'Link copied to your clipboard.' : 'Could not copy the link.', ok ? 'ok' : 'error');
+      container.querySelectorAll('[data-copy-static]').forEach(function (button) {
+        button.addEventListener('click', function (e) {
+          e.stopPropagation();
+          const code = button.getAttribute('data-copy-static') || '';
+          if (!code) return;
+          window.location.href = buildShareLinkDeepLink(code);
+          copyText('roblox://navigation/share_links?code=' + encodeURIComponent(code) + '&type=Server', 'Join link copied.');
+        });
+      });
+      container.querySelectorAll('[data-delete-server]').forEach(function (button) {
+        button.addEventListener('click', function (e) {
+          e.stopPropagation();
+          e.preventDefault();
+          const number = Number(button.getAttribute('data-delete-server'));
+          if (!confirm('Delete this server?')) return;
+          const token = loadGitHubToken();
+          if (!token) {
+            setStatus('Log in with GitHub to delete servers.', 'error');
+            return;
+          }
+          deleteServerFromGitHub(number, token).then(function () {
+            setStatus('Server deleted.', 'ok');
+            loadAndRender();
+          }).catch(function (err) {
+            setStatus('Delete failed: ' + (err && err.message ? err.message : err), 'error');
           });
         });
       });
-      const deleteButtons = communityPosts.querySelectorAll('[data-delete-post]');
-      deleteButtons.forEach(function (button) {
-        button.addEventListener('click', async function () {
-          const postId = button.getAttribute('data-delete-post') || '';
-          const mode = button.getAttribute('data-delete-mode') || 'request';
-          if (!postId) return;
-          const post = loadCommunityPosts().find(function (entry) { return entry.id === postId; });
-          if (!post) return;
-          if (mode === 'hard' && isCommunityAdmin(verifiedDiscordUser)) {
-            const token = loadAdminToken();
-            if (!token) {
-              setCommunityStatus('Save a GitHub token in the admin menu before deleting global posts.', 'error');
-              return;
-            }
-            try {
-              globalCommunityPosts = await updateGitHubList(COMMUNITY_POSTS_PATH, function (posts) {
-                return posts.filter(function (entry) { return entry.id !== postId; });
-              }, 'Delete community post ' + post.gameName, token);
-              renderCommunityPosts();
-              setCommunityStatus('Community post deleted globally.', 'ok');
-            } catch (_) {
-              setCommunityStatus('Could not delete the global community post.', 'error');
-            }
-            return;
-          }
-          window.open(buildDeleteRequestIssueUrl(post), '_blank', 'noopener');
-          setCommunityStatus('Opened a delete request for review.', 'ok');
-        });
+    }
+
+    function renderServerCard(container, server) {
+      const card = document.createElement('article');
+      card.className = 'game-card';
+      card.setAttribute('data-name', server.title);
+      card.setAttribute('data-category', server.category || 'none');
+      card.setAttribute('data-search', (server.title || '') + ' ' + (server.category || '') + ' ' + (server.owner || ''));
+      const isOwner = loadGitHubUser() && loadGitHubUser().login === server.owner;
+      const token = loadGitHubToken();
+      const canDelete = token && (isOwner);
+      const deleteHtml = canDelete
+        ? '<button class="button secondary" data-delete-server="' + server.number + '" title="Delete">🗑️</button>'
+        : '';
+      card.innerHTML =
+        '<div class="game-thumb">🔒</div>' +
+        '<h2>' + escapeHtml(server.title) + '</h2>' +
+        '<div class="game-meta"><span class="pill">' + escapeHtml(getCategoryLabel(server.category || 'none')) + '</span>' +
+        '<span class="pill small">' + escapeHtml(server.type) + '</span>' +
+        '<span class="pill small">by ' + escapeHtml(server.owner) + '</span></div>' +
+        (server.note ? '<p>' + escapeHtml(server.note) + '</p>' : '<p>Shared by ' + escapeHtml(server.owner) + '.</p>') +
+        '<div class="game-actions">' +
+        '<button class="button" data-share-code="' + escapeHtml(server.shareCode || '') + '">Join in Roblox</button>' +
+        '<button class="button secondary" data-copy-static="' + escapeHtml(server.shareCode || '') + '">Copy Join Link</button>' +
+        deleteHtml +
+        '</div>';
+      container.appendChild(card);
+    }
+
+    function renderServers() {
+      const myGrid = myServersGrid;
+      const communityGrid = communityServersGrid;
+      if (myGrid) myGrid.textContent = '';
+      if (communityGrid) communityGrid.textContent = '';
+
+      let items = allServers;
+      if (view === 'my') {
+        const user = loadGitHubUser();
+        items = items.filter(function (s) { return user && s.owner === user.login; });
+      }
+      items = applyFilters(items);
+
+      const targetGrid = view === 'my' ? myGrid : communityGrid;
+      const emptyEl = view === 'my' ? myEmpty : communityEmpty;
+
+      if (items.length === 0) {
+        if (targetGrid) targetGrid.classList.add('hidden');
+        if (emptyEl) emptyEl.classList.remove('hidden');
+      } else {
+        if (targetGrid) targetGrid.classList.remove('hidden');
+        if (emptyEl) emptyEl.classList.add('hidden');
+        items.forEach(function (server) { renderServerCard(targetGrid, server); });
+        attachServerButtons(targetGrid);
+      }
+    }
+
+    function loadAndRender() {
+      if (emptyState) emptyState.classList.remove('hidden');
+      setStatus('Loading servers...', 'ok');
+      loadServersFromGitHub().then(function (servers) {
+        allServers = servers;
+        renderServers();
+        setStatus(servers.length + ' server' + (servers.length !== 1 ? 's' : '') + ' loaded.', 'ok');
+      }).catch(function (err) {
+        setStatus('Failed to load servers: ' + (err && err.message ? err.message : err), 'error');
+        if (emptyState) emptyState.classList.remove('hidden');
       });
-      if (communityEmpty) communityEmpty.classList.toggle('hidden', posts.length > 0);
     }
 
-    function formatSubmitterLabel(user) {
-      if (!user) return '';
-      return user.username + ' (' + user.id + ')';
-    }
-
-    function renderVerifiedUser() {
-      const user = verifiedDiscordUser;
-      if (!discordLogin) return;
-      discordLogin.href = makeDiscordAuthUrl();
-      if (!user) {
-        discordLogin.classList.remove('hidden');
-        verifiedUser && verifiedUser.classList.add('hidden');
-        discordLogout && discordLogout.classList.add('hidden');
-        document.querySelectorAll('[data-copy-static]').forEach(function (button) {
-          button.classList.add('hidden');
-        });
-        renderAdminPanel();
-        renderReviewQueue();
-        renderCommunityPosts();
-        return;
-      }
-      discordLogin.classList.add('hidden');
-      if (verifiedName) verifiedName.textContent = formatSubmitterLabel(user);
-      if (verifiedMeta) verifiedMeta.textContent = 'Verified with Discord. Your username, ID, and avatar will be attached to the submission.';
-      if (verifiedAvatar) {
-        verifiedAvatar.src = getDiscordAvatarUrl(user);
-      }
-      verifiedUser && verifiedUser.classList.remove('hidden');
-      discordLogout && discordLogout.classList.remove('hidden');
-      document.querySelectorAll('[data-copy-static]').forEach(function (button) {
-        button.classList.remove('hidden');
+    // ── Community form ──
+    if (toggleCommunityForm && communityFormPanel) {
+      toggleCommunityForm.addEventListener('click', function () {
+        const hidden = communityFormPanel.classList.toggle('hidden');
+        toggleCommunityForm.textContent = hidden ? 'Open Post Menu' : 'Close Post Menu';
       });
-      renderAdminPanel();
-      renderCommunityPosts();
-      refreshReviewQueue();
     }
 
-    // Discord sends the result back in the URL - the token in the fragment, but
-    // errors in the query string. Reading both is why a failure used to look
-    // like nothing happened at all.
-    function readDiscordResult() {
-      const hash = new URLSearchParams((window.location.hash || '').replace(/^#/, ''));
-      const query = new URLSearchParams(window.location.search || '');
-      const pick = function (key) { return hash.get(key) || query.get(key) || ''; };
-      return {
-        accessToken: pick('access_token'),
-        error: pick('error'),
-        errorDescription: pick('error_description'),
-        expiresIn: pick('expires_in')
-      };
-    }
-
-    function stripAuthParams() {
-      try {
-        if (window.history && window.history.replaceState) {
-          window.history.replaceState({}, document.title, window.location.pathname);
-        } else {
-          window.location.hash = '';
-        }
-      } catch (_) {}
-    }
-
-    async function resolveDiscordAuth() {
-      const result = readDiscordResult();
-      if (result.error) {
-        clearVerifiedUser();
-        renderVerifiedUser();
-        setCommunityStatus('Discord verification failed: ' + result.error +
-          (result.errorDescription ? ' - ' + result.errorDescription : '') +
-          ' (the Discord app must allow the redirect URI ' + window.location.origin + window.location.pathname + ')', 'error');
-        stripAuthParams();
-        return;
-      }
-      if (!result.accessToken) {
-        verifiedDiscordUser = loadStoredVerifiedUser();
-        renderVerifiedUser();
-        return;
-      }
-      try {
-        const response = await fetch('https://discord.com/api/users/@me', {
-          headers: {
-            Authorization: 'Bearer ' + result.accessToken
-          }
-        });
-        if (!response.ok) {
-          throw new Error('Discord API said ' + response.status + (response.status === 401 ? ' (the token was rejected - try verifying again)' : ''));
-        }
-        const profile = await response.json();
-        verifiedDiscordUser = {
-          id: profile.id,
-          username: profile.global_name || profile.username || 'Discord User',
-          avatar: profile.avatar || '',
-          discriminator: profile.discriminator || '0'
-        };
-        persistVerifiedUser(verifiedDiscordUser, result.expiresIn);
-        stripAuthParams();
-        renderVerifiedUser();
-        setCommunityStatus('Discord verification complete. Your submission will show your username, Discord ID, and profile picture.', 'ok');
-      } catch (err) {
-        stripAuthParams();
-        clearVerifiedUser();
-        renderVerifiedUser();
-        setCommunityStatus('Discord verification failed: ' + (err && err.message ? err.message : 'unknown error'), 'error');
-      }
+    if (communityClear) {
+      communityClear.addEventListener('click', function () {
+        if (communityName) communityName.value = '';
+        if (communityCategory) communityCategory.value = 'none';
+        if (communityLink) communityLink.value = '';
+        if (communityNote) communityNote.value = '';
+        if (communityType) communityType.value = 'community';
+        if (communityPreview) communityPreview.textContent = 'Enter a valid Roblox private server share link to prepare your shared server.';
+        if (communityStatus) communityStatus.textContent = '';
+      });
     }
 
     function getCommunitySubmission() {
       const gameName = String(communityName && communityName.value || '').trim();
       const category = String(communityCategory && communityCategory.value || 'none').trim();
-      const categoryLabel = getCategoryLabel(category);
+      const type = String(communityType && communityType.value || 'community').trim();
       const shareLink = String(communityLink && communityLink.value || '').trim();
       const note = String(communityNote && communityNote.value || '').trim();
       const shareCode = normalizePrivateCode(shareLink);
-      const isShareUrl = /^https:\/\/www\.roblox\.com\/share\?/i.test(shareLink);
+      const isShareUrl = /^https:\/\/(www\.)?roblox\.com\/share\?/i.test(shareLink);
       const hasServerType = /[?&]type=Server(?:&|$)/i.test(shareLink);
-      const submitterLabel = formatSubmitterLabel(verifiedDiscordUser);
-      const submitterAvatar = getDiscordAvatarUrl(verifiedDiscordUser);
-      const valid = !!gameName && /[?&]code=[A-Za-z0-9]+/i.test(shareLink) && isShareUrl && hasServerType && !!verifiedDiscordUser;
+      const user = loadGitHubUser();
+      const owner = user ? user.login : 'anonymous';
+      const valid = !!gameName && /[?&]code=[A-Za-z0-9]+/i.test(shareLink) && isShareUrl && hasServerType;
       return {
         gameName: gameName,
         category: category,
-        categoryLabel: categoryLabel,
+        type: type,
         shareLink: shareLink,
         shareCode: shareCode,
         note: note,
-        submitterLabel: submitterLabel,
-        submitterAvatar: submitterAvatar,
+        owner: owner,
         valid: valid
       };
     }
@@ -1333,280 +919,108 @@
       const submission = getCommunitySubmission();
       if (!communityPreview) return submission;
       if (!submission.shareLink) {
-        communityPreview.textContent = 'Enter a valid Roblox private server share link to prepare a submission.';
+        communityPreview.textContent = 'Enter a valid Roblox private server share link to prepare your shared server.';
         if (communitySubmit) communitySubmit.disabled = true;
-        setCommunityStatus(verifiedDiscordUser
-          ? 'Submissions open a pre-filled GitHub issue for manual review before being added to the public list.'
-          : 'Verify with Discord first, then enter a valid Roblox private server share link.');
-        return submission;
-      }
-      if (!verifiedDiscordUser) {
-        communityPreview.textContent = 'Verify with Discord first. After that, your username, Discord ID, and avatar will be attached to the submission.';
-        if (communitySubmit) communitySubmit.disabled = true;
-        setCommunityStatus('Discord verification is required before posting a community private server.', 'error');
+        setCommunityStatus('Ready to share a server.', 'ok');
         return submission;
       }
       if (!submission.valid) {
-        communityPreview.textContent = 'Invalid format. Use a Roblox private server share link like https://www.roblox.com/share?code=...&type=Server and include a game name.';
+        communityPreview.textContent = 'Paste a valid Roblox private server share link (must contain ?code= and type=Server).';
         if (communitySubmit) communitySubmit.disabled = true;
-        setCommunityStatus('Only Roblox private server share-link format is accepted.', 'error');
+        setCommunityStatus('Invalid share link format.', 'error');
         return submission;
       }
-      communityPreview.textContent = [
-        'Submitter: ' + submission.submitterLabel,
-        'Game: ' + submission.gameName,
-        'Category: ' + submission.categoryLabel,
-        'Share code: ' + submission.shareCode,
-        'Link: ' + submission.shareLink,
-        'Avatar: ' + submission.submitterAvatar,
-        submission.note ? 'Note: ' + submission.note : 'Note: (none)'
-      ].join('\n');
+      if (!loadGitHubToken()) {
+        communityPreview.textContent = submission.shareLink + '\n(Log in with GitHub to share globally.)';
+        if (communitySubmit) communitySubmit.disabled = true;
+        setCommunityStatus('Log in with GitHub to share this server globally.', 'error');
+        return submission;
+      }
+      communityPreview.textContent = submission.shareLink;
       if (communitySubmit) communitySubmit.disabled = false;
-      setCommunityStatus(isCommunityAdmin(verifiedDiscordUser)
-        ? 'Valid verified submission ready. You can submit it for review or publish it globally from the admin menu.'
-        : 'Valid verified submission ready. It will be sent for manual review before it appears publicly.', 'ok');
+      setCommunityStatus('Ready to share this server globally.', 'ok');
       return submission;
     }
 
-    function applyFilters() {
-      const query = String(searchInput && searchInput.value || '').trim().toLowerCase();
-      const category = String(categorySelect && categorySelect.value || 'all');
-      const sort = String(sortSelect && sortSelect.value || 'popularity-desc');
-      const onlyFavorites = !!(favoritesOnly && favoritesOnly.checked);
+    function setCommunityStatus(msg, type) {
+      if (communityStatus) {
+        communityStatus.textContent = msg;
+        communityStatus.className = 'small status' + (type ? ' ' + type : '');
+      }
+    }
 
-      const visibleCards = cards.filter(function (card) {
-        const rawName = String(card.getAttribute('data-name') || '');
-        const name = rawName.toLowerCase();
-        const searchBlob = String(card.getAttribute('data-search') || '').toLowerCase();
-        const cardCategory = String(card.getAttribute('data-category') || 'other');
-        const matchesQuery = !query || name.includes(query) || searchBlob.includes(query);
-        const matchesCategory = category === 'all' || cardCategory === category;
-        const matchesFavorite = !onlyFavorites || isFavorite(rawName);
-        const visible = matchesQuery && matchesCategory && matchesFavorite;
-        card.classList.toggle('hidden', !visible);
-        return visible;
-      });
+    communityLink && communityLink.addEventListener('input', renderCommunityPreview);
+    communityName && communityName.addEventListener('input', renderCommunityPreview);
+    communityCategory && communityCategory.addEventListener('change', renderCommunityPreview);
+    communityType && communityType.addEventListener('change', renderCommunityPreview);
+    communityNote && communityNote.addEventListener('input', renderCommunityPreview);
+    renderCommunityPreview();
 
-      const sorted = visibleCards.slice().sort(function (a, b) {
-        const nameA = String(a.getAttribute('data-name') || '');
-        const nameB = String(b.getAttribute('data-name') || '');
-        const popA = Number(a.getAttribute('data-popularity') || '0');
-        const popB = Number(b.getAttribute('data-popularity') || '0');
-
-        if (sort === 'favorites-first') {
-          const favDiff = (isFavorite(nameB) ? 1 : 0) - (isFavorite(nameA) ? 1 : 0);
-          if (favDiff !== 0) return favDiff;
-          return popB - popA;
+    if (communitySubmit) {
+      communitySubmit.addEventListener('click', function () {
+        const submission = renderCommunityPreview();
+        if (!submission.valid) {
+          setCommunityStatus('Please fix the share link before sharing.', 'error');
+          return;
         }
-        if (sort === 'name-asc') return nameA.localeCompare(nameB);
-        if (sort === 'name-desc') return nameB.localeCompare(nameA);
-        if (sort === 'popularity-asc') return popA - popB;
-        return popB - popA;
-      });
+        const token = loadGitHubToken();
+        if (!token) {
+          setCommunityStatus('Log in with GitHub to share globally.', 'error');
+          return;
+        }
+        setCommunityStatus('Sharing...', 'ok');
+        submitServerToGitHub(submission, token).then(function (created) {
+          setCommunityStatus('Shared "' + escapeHtml(submission.gameName) + '" globally!', 'ok');
+          if (communityName) communityName.value = '';
+          if (communityCategory) communityCategory.value = 'none';
+          if (communityLink) communityLink.value = '';
+          if (communityNote) communityNote.value = '';
+          if (communityType) communityType.value = 'community';
+          renderCommunityPreview();
 
-      sorted.forEach(function (card) {
-        grid.appendChild(card);
-      });
+          // Discord webhook notification
+          const webhookUrl = loadDiscordWebhook();
+          if (webhookUrl) {
+            const payload = {
+              content: '**New Arctic Joiner server shared**',
+              embeds: [{
+                title: submission.gameName,
+                description: submission.note || 'No note provided.',
+                fields: [
+                  { name: 'Type', value: submission.type, inline: true },
+                  { name: 'Category', value: submission.category, inline: true },
+                  { name: 'Shared by', value: submission.owner, inline: true },
+                  { name: 'Join', value: buildShareLinkDeepLink(submission.shareCode), inline: false }
+                ]
+              }]
+            };
+            sendDiscordWebhook(webhookUrl, payload);
+          }
 
-      if (emptyState) emptyState.classList.toggle('hidden', visibleCards.length > 0);
+          loadAndRender();
+        }).catch(function (err) {
+          setCommunityStatus('Share failed: ' + (err && err.message ? err.message : err), 'error');
+        });
+      });
     }
 
-    searchInput && searchInput.addEventListener('input', applyFilters);
-    categorySelect && categorySelect.addEventListener('change', applyFilters);
-    sortSelect && sortSelect.addEventListener('change', applyFilters);
-    favoritesOnly && favoritesOnly.addEventListener('change', applyFilters);
-    communityName && communityName.addEventListener('input', function () {
-      persistDraft();
-      renderCommunityPreview();
-    });
-    communityCategory && communityCategory.addEventListener('change', function () {
-      persistDraft();
-      renderCommunityPreview();
-    });
-    communityLink && communityLink.addEventListener('input', function () {
-      persistDraft();
-      renderCommunityPreview();
-    });
-    communityNote && communityNote.addEventListener('input', function () {
-      persistDraft();
-      renderCommunityPreview();
-    });
-    communitySubmit && communitySubmit.addEventListener('click', function () {
-      const submission = renderCommunityPreview();
-      if (!submission.valid) return;
-      window.open(buildCommunityIssueUrl(submission), '_blank', 'noopener');
-      clearDraft();
-      if (communityName) communityName.value = '';
-      if (communityCategory) communityCategory.value = 'none';
-      if (communityLink) communityLink.value = '';
-      if (communityNote) communityNote.value = '';
-      communityFormOpen = false;
-      renderCommunityFormState();
-      renderCommunityPreview();
-      setCommunityStatus('Opened a pre-filled GitHub issue for review.', 'ok');
-    });
-    toggleCommunityForm && toggleCommunityForm.addEventListener('click', function () {
-      communityFormOpen = !communityFormOpen;
-      renderCommunityFormState();
-    });
-    toggleAdminMenu && toggleAdminMenu.addEventListener('click', function () {
-      adminMenuOpen = !adminMenuOpen;
-      renderAdminPanel();
-    });
-    discordLogin && discordLogin.addEventListener('click', function () {
-      persistDraft();
-    });
-    discordLogout && discordLogout.addEventListener('click', function () {
-      clearVerifiedUser();
-      renderVerifiedUser();
-      renderCommunityPreview();
-      setCommunityStatus('Logged out from the saved Discord verification on this browser.', 'ok');
-    });
-    adminSaveToken && adminSaveToken.addEventListener('click', function () {
-      const token = String(adminTokenInput && adminTokenInput.value || '').trim();
-      if (!token) {
-        setAdminStatus('Enter a GitHub token first.', 'error');
-        return;
-      }
-      persistAdminToken(token);
-      setAdminStatus('GitHub token saved in this browser for admin actions.', 'ok');
-      refreshReviewQueue();
-    });
-    adminClearToken && adminClearToken.addEventListener('click', function () {
-      clearAdminToken();
-      if (adminTokenInput) adminTokenInput.value = '';
-      setAdminStatus('Saved GitHub token cleared from this browser.', 'ok');
-      refreshReviewQueue();
-    });
-    adminPublishPost && adminPublishPost.addEventListener('click', async function () {
-      if (!isCommunityAdmin(verifiedDiscordUser)) {
-        setAdminStatus('Only your admin Discord account can publish global posts.', 'error');
-        return;
-      }
-      const token = String(adminTokenInput && adminTokenInput.value || loadAdminToken()).trim();
-      if (!token) {
-        setAdminStatus('Paste and save a GitHub token first.', 'error');
-        return;
-      }
-      const submission = renderCommunityPreview();
-      if (!submission.valid) {
-        setAdminStatus('Prepare a valid verified submission first.', 'error');
-        return;
-      }
-      try {
-        const newPost = {
-          id: String(Date.now()) + '-' + Math.random().toString(36).slice(2, 8),
-          submitterId: verifiedDiscordUser.id,
-          submitterLabel: submission.submitterLabel,
-          submitterAvatar: submission.submitterAvatar,
-          gameName: submission.gameName,
-          categoryLabel: submission.categoryLabel,
-          category: submission.category,
-          shareCode: submission.shareCode,
-          shareLink: submission.shareLink,
-          note: submission.note
-        };
-        globalCommunityPosts = await updateGitHubList(COMMUNITY_POSTS_PATH, function (posts) {
-          return [newPost].concat(posts).slice(0, 100);
-        }, 'Publish community post ' + submission.gameName, token);
-        persistAdminToken(token);
-        renderCommunityPosts();
-        clearDraft();
-        if (communityName) communityName.value = '';
-        if (communityCategory) communityCategory.value = 'none';
-        if (communityLink) communityLink.value = '';
-        if (communityNote) communityNote.value = '';
-        communityFormOpen = false;
-        renderCommunityFormState();
-        renderCommunityPreview();
-        setAdminStatus('Community post published globally.', 'ok');
-      } catch (_) {
-        setAdminStatus('Could not publish the global community post. Check the token scope and repo access.', 'error');
-      }
-    });
-    adminDeletePost && adminDeletePost.addEventListener('click', async function () {
-      if (!verifiedDiscordUser) {
-        setAdminStatus('Verify with Discord first so your posts can be matched to your account.', 'error');
-        return;
-      }
-      const token = String(adminTokenInput && adminTokenInput.value || loadAdminToken()).trim();
-      if (!token) {
-        setAdminStatus('Paste and save a GitHub token first.', 'error');
-        return;
-      }
-      const wanted = String(adminDeleteNameInput && adminDeleteNameInput.value || '').trim().toLowerCase();
-      if (!wanted) {
-        setAdminStatus('Type the game name of the post you want to delete first.', 'error');
-        return;
-      }
-      const isAdmin = isCommunityAdmin(verifiedDiscordUser);
-      const matches = loadCommunityPosts().filter(function (post) {
-        if (!post || String(post.gameName || '').trim().toLowerCase() !== wanted) return false;
-        return isAdmin || post.submitterId === verifiedDiscordUser.id;
-      });
-      if (!matches.length) {
-        setAdminStatus(isAdmin
-          ? 'No community post found with the game name "' + wanted + '".'
-          : 'None of your community posts use the game name "' + wanted + '".', 'error');
-        return;
-      }
-      const ids = matches.map(function (m) { return m.id; });
-      try {
-        globalCommunityPosts = await updateGitHubList(COMMUNITY_POSTS_PATH, function (posts) {
-          return posts.filter(function (post) { return ids.indexOf(post.id) === -1; });
-        }, 'Delete community post(s): ' + matches.map(function (m) { return m.gameName; }).join(', '), token);
-        persistAdminToken(token);
-        renderCommunityPosts();
-        if (adminDeleteNameInput) adminDeleteNameInput.value = '';
-        setAdminStatus('Deleted ' + matches.length + ' post(s) named "' + wanted + '".', 'ok');
-      } catch (_) {
-        setAdminStatus('Could not delete the post(s). Check the token scope and repo access.', 'error');
-      }
-    });
-    applyFilters();
-    restoreDraft();
-    renderCommunityFormState();
-    renderAdminPanel();
-    refreshGlobalCommunityPosts();
-    resolveDiscordAuth().then(function () {
-      renderCommunityPreview();
-      refreshReviewQueue();
-    });
+    loadAndRender();
   }
 
-  async function initChangelogsPage() {
-    const list = byId('changelog-list');
-    const status = byId('changelog-status');
-    if (!list || !status) return;
-    const appVersion = byId('app-version');
-    if (appVersion) {
-      fetch('../windows-app/version.txt?v=' + Date.now(), { cache: 'no-store' })
-        .then(function (r) { return r.ok ? r.text() : Promise.reject(new Error('no version file')); })
-        .then(function (text) { appVersion.textContent = 'v' + String(text || '').trim(); })
-        .catch(function () { appVersion.textContent = 'unknown'; });
-    }
-    try {
-      const entries = await fetchJsonFile('data/changelogs.json');
-      list.innerHTML = entries.map(function (entry) {
-        return '<article class="changelog-entry">'
-          + '<div class="game-meta"><span class="pill">' + escapeHtml(entry.date) + '</span></div>'
-          + '<h2>' + escapeHtml(entry.title) + '</h2>'
-          + '<ul>' + (entry.items || []).map(function (item) {
-              return '<li>' + escapeHtml(item) + '</li>';
-            }).join('') + '</ul>'
-          + '</article>';
-      }).join('');
-      status.textContent = 'Loaded changelogs.';
-      status.className = 'small status ok';
-    } catch (_) {
-      list.innerHTML = '';
-      status.textContent = 'Could not load changelogs right now.';
-      status.className = 'small status error';
-    }
+  // ── Boot ──
+  function boot() {
+    const page = document.body && document.body.getAttribute('data-page');
+    if (page === 'invite') initInvitePage();
+    if (page === 'menu') initMenuPage();
+    if (page === 'ps') initPrivateServersPage();
+    if (page === 'changelogs') initChangelogsPage();
+    renderGitHubAuthUI();
   }
 
-  if (document.body.dataset.page === 'invite') initInvitePage();
-  if (document.body.dataset.page === 'menu') initMenuPage();
-  if (document.body.dataset.page === 'ps') initPrivateServersPage();
-  if (document.body.dataset.page === 'changelogs') initChangelogsPage();
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+
 })();

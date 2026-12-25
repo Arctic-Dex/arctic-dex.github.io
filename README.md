@@ -14,7 +14,7 @@ Static GitHub Pages join helper for Roblox public servers and private server lin
   - Roblox game URLs with `privateServerLinkCode=...`
 - Froststrap-style invite parsing from pasted links
 - Simple menu page for generating join links
-- Dedicated private servers page with local favorites (favorite, filter, and sort by favorites)
+- Dedicated private servers page with curated and community-submitted share links — copy any join link and share it with friends, no account needed
 - Changelogs page
 - Windows desktop app (`windows-app/`) that pastes a link and instantly launches Froststrap with it, plus auto-rejoin and an in-app server browser. The invite, servers and sniper pages can hand a join straight to the app with "Open in Arctic Joiner".
 
@@ -23,8 +23,22 @@ Static GitHub Pages join helper for Roblox public servers and private server lin
 - `/` - the home page: links to every tool and the Windows app
 - `/menu` - manual input page
 - `/invite` - opens a generated join page
-- `/ps` - private servers and community submissions
+- `/ps` - private servers and community submissions — share globally with GitHub login (no tokens to paste)
 - `/changelogs` - website update history
+
+## Global server sharing (`/ps`)
+
+Servers are stored as GitHub issues in this repo, so they're visible to everyone across devices.
+
+- **Copy any join link** — works for everyone, no login needed.
+- **Share your own server** — click "Log in with GitHub" (device flow: enter a code at github.com/device), paste a Roblox share link, and it's posted globally as a community server.
+- **Personal vs Community** — choose "Personal" to save a server just for yourself (shown in "My Servers"), or "Community" for everyone to see.
+- **Delete** — when logged in, you can delete servers you added.
+- **Discord notifications** — set a Discord webhook URL to get a message whenever a server is shared.
+
+### One-time setup
+
+To enable global sharing, create a GitHub OAuth App at https://github.com/settings/developers and set its Client ID as `GITHUB_CLIENT_ID` in `app.v2.js`. No personal access tokens are needed.
 - `/snipe` - user sniper: find and join a specific user's public server (keeps a saved watch target)
 - `/servers` - servers (Browse / Hop / Watch): see every public server with live player counts, join one or copy its link, hop to a fresh server, or watch for an open slot
 

@@ -79,6 +79,7 @@
 
       <div class="stack" id="server-game-info" style="margin-top: 12px;"></div>
       <p class="small status" role="status" id="server-status">Waiting for a game link...</p>
+      <div class="loading-text hidden" id="server-loading"><span class="loading-spinner"></span><span>Loading…</span></div>
       <div class="stack" id="server-list"></div>
     </section>
   </main>
@@ -100,6 +101,7 @@
     var listEl = document.getElementById('server-list');
     var infoEl = document.getElementById('server-game-info');
     var modeButtons = Array.prototype.slice.call(document.querySelectorAll('[data-mode]'));
+    var loadingEl = document.getElementById('server-loading');
 
     var RECENT_KEY = 'joiner.recentGames';
     var currentPlaceId = null;
@@ -238,6 +240,7 @@
       [leastBtn, copyAllBtn, hopNextBtn, hopLeastBtn, watchStartBtn].forEach(function (b) { b.disabled = true; });
       refreshBtn.disabled = false;
       loadBtn.disabled = true;
+      loadingEl.classList.remove('hidden');
       setStatus('Loading game info...');
       getApi('https://apis.roproxy.com/universes/v1/places/' + placeId + '/universe')
         .then(function (u) {
@@ -262,11 +265,12 @@
           return loadServers();
         })
         .catch(function (err) { setStatus('Failed: ' + err.message, true); })
-        .then(function () { loadBtn.disabled = false; });
+        .then(function () { loadBtn.disabled = false; loadingEl.classList.add('hidden'); });
     }
 
     function loadServers() {
       if (!currentPlaceId) return Promise.resolve();
+      loadingEl.classList.remove('hidden');
       setStatus('Loading servers...');
       listEl.textContent = '';
       var cursor = null;
@@ -291,7 +295,7 @@
         // Keep the pages that did arrive.
         if (all.length) render(all);
         setStatus('Failed: ' + err.message, true);
-      });
+      }).finally(function () { loadingEl.classList.add('hidden'); });
     }
 
     function withRoom() {

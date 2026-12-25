@@ -55,6 +55,7 @@
       <div class="field">
         <label>Result</label>
         <div class="code-block" id="snipe-result">Waiting for a username...</div>
+        <div class="loading-text hidden" id="snipe-loading"><span class="loading-spinner"></span><span>Looking up…</span></div>
       </div>
 
       <div class="buttons hidden" id="snipe-join-row">
@@ -74,6 +75,7 @@
     var identityBox = document.getElementById('snipe-identity');
     var resultBox = document.getElementById('snipe-result');
     var joinRow = document.getElementById('snipe-join-row');
+    var loadingEl = document.getElementById('snipe-loading');
     var joinBtn = document.getElementById('snipe-join');
     var copyBtn = document.getElementById('snipe-copy');
     var arcticBtn = document.getElementById('snipe-arctic');
@@ -223,6 +225,7 @@
       startBtn.disabled = true;
       joinRow.classList.add('hidden');
       currentDeepLink = '';
+      loadingEl.classList.remove('hidden');
       setResult('Looking up the user...');
 
       var user = null;
@@ -300,6 +303,7 @@
           busy = false;
           // Keep it locked while a watch is running so scans cannot overlap.
           startBtn.disabled = !!(watchBoxEl && watchBoxEl.checked);
+          loadingEl.classList.add('hidden');
         });
     }
 

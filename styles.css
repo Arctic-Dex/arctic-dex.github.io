@@ -158,47 +158,6 @@ button.button:disabled {
   transform: none;
 }
 
-/* Compact star button on private-server cards. */
-.button.fav-btn,
-button.button.fav-btn {
-  min-width: 46px;
-  padding: 14px 10px;
-  font-size: 18px;
-  line-height: 1;
-}
-
-.button.fav-on,
-button.button.fav-on {
-  background: var(--accent-2);
-  box-shadow: 0 0 0 2px rgba(124, 136, 255, .35);
-}
-
-/* Toolbar checkbox aligned with the other fields. */
-.fav-toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 44px;
-  cursor: pointer;
-}
-
-/* The checkbox must stay a checkbox: the .field/.toolbar input rules would
-   otherwise stretch it to 100% width and pad it like a text box. */
-.fav-toggle input[type="checkbox"] {
-  width: 18px;
-  height: 18px;
-  flex: 0 0 auto;
-  margin: 0;
-  padding: 0;
-  accent-color: var(--accent);
-  cursor: pointer;
-}
-
-/* It is a label, but not a bold field label - keep it on one line. */
-.field label.fav-toggle {
-  font-weight: 500;
-  white-space: nowrap;
-}
 
 .stack {
   display: grid;
@@ -310,6 +269,11 @@ code, .code-block {
   max-width: 960px;
 }
 
+.button.active {
+  background: var(--accent-2);
+  color: #0f1117;
+}
+
 .top-actions {
   display: flex;
   flex-wrap: wrap;
@@ -380,9 +344,6 @@ code, .code-block {
   font-size: 22px;
 }
 
-.admin-tools {
-  margin-top: 12px;
-}
 
 .changelog-entry {
   border: 1px solid var(--border);
@@ -399,63 +360,6 @@ code, .code-block {
 .changelog-entry ul {
   margin: 12px 0 0 18px;
   color: var(--muted);
-}
-
-.review-card {
-  border: 1px dashed var(--border);
-}
-
-.verify-panel {
-  margin-top: 18px;
-  margin-bottom: 18px;
-  padding: 16px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: rgba(88, 101, 242, .08);
-}
-
-.verify-header {
-  display: flex;
-  gap: 16px;
-  justify-content: space-between;
-  align-items: flex-start;
-}
-
-.verify-header h3 {
-  margin: 0 0 8px;
-  font-size: 18px;
-}
-
-.verify-copy {
-  margin: 0;
-}
-
-.verify-copy:empty {
-  display: none;
-}
-
-.verify-actions {
-  display: flex;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.verified-user {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-top: 16px;
-  padding-top: 16px;
-  border-top: 1px solid rgba(255,255,255,.08);
-}
-
-.verified-avatar {
-  width: 56px;
-  height: 56px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--panel-2);
-  object-fit: cover;
 }
 
 .compact-stack {
@@ -520,6 +424,55 @@ code, .code-block {
   text-align: center;
 }
 
+.verify-panel {
+  margin-top: 18px;
+  margin-bottom: 18px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: rgba(88, 101, 242, .08);
+}
+
+.verify-header {
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
+  align-items: flex-start;
+}
+
+.verify-header h3 {
+  margin: 0 0 8px;
+  font-size: 18px;
+}
+
+.verify-copy {
+  margin: 0;
+}
+
+.verify-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.verified-user {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(255,255,255,.08);
+}
+
+.verified-avatar {
+  width: 56px;
+  height: 56px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  object-fit: cover;
+}
+
 @media (max-width: 1040px) {
   .toolbar {
     grid-template-columns: 1fr 1fr;
@@ -545,5 +498,46 @@ code, .code-block {
 
   h1 {
     font-size: 24px;
+  }
+}
+
+/* Loading spinner for API-heavy pages (servers, sniper). */
+.loading-spinner {
+  width: 20px;
+  height: 20px;
+  border: 3px solid rgba(88, 101, 242, 0.15);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+.loading-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+
+/* Mobile: stack the toolbar fields vertically and give buttons full width. */
+@media (max-width: 520px) {
+  .toolbar {
+    grid-template-columns: 1fr !important;
+    gap: 8px;
+  }
+
+  .toolbar .field {
+    min-width: 0;
+  }
+
+  .toolbar input,
+  .toolbar select {
+    width: 100%;
+    min-width: 0;
   }
 }
