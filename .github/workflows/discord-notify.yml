@@ -1,0 +1,66 @@
+name: Discord Notifications
+
+on:
+  issues:
+    types: [opened, closed, reopened]
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Discord notification
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          # Only notify for Arctic Joiner server issues (they have **Type:** in body)
+          ISSUE_BODY="${{ github.event.issue.body }}"
+          echo "$ISSUE_BODY" | grep -q '^\*\*Type:\*\*' || exit 0
+
+          ACTION="${{ github.event.action }}"
+          ISSUE_TITLE="${{ github.event.issue.title }}"
+          ISSUE_URL="${{ github.event.issue.html_url }}"
+          ISSUE_USER="${{ github.event.issue.user.login }}"
+
+          TYPE=$(echo "$ISSUE_BODY" | grep -i '^\*\*Type:\*\*' | sed 's/.*\*\*Type:\*\* //' || echo "unknown")
+          CATEGORY=$(echo "$ISSUE_BODY" | grep -i '^\*\*Category:\*\*' | sed 's/.*\*\*Category:\*\* //' || echo "none")
+          SHARE_CODE=$(echo "$ISSUE_BODY" | grep -i '^\*\*Share code:\*\*' | sed 's/.*\*\*Share code:\*\* //' || echo "")
+
+          if [ "$ACTION" = "opened" ]; then
+            COLOR="58146"
+            EMOJI="🚀"
+            TEXT="New private server shared"
+          elif [ "$ACTION" = "closed" ]; then
+            COLOR="1143326"
+            EMOJI="🗑️"
+            TEXT="Private server removed"
+          else
+            COLOR="16766464"
+            EMOJI="🔄"
+            TEXT="Private server updated"
+          fi
+
+          SHARE_LINK=""
+          if [ -n "$SHARE_CODE" ]; then
+            SHARE_LINK="https://roblox.com/share?code=$SHARE_CODE&type=Server"
+          fi
+
+          PAYLOAD=$(cat <<EOF
+          {
+            "embeds": [{
+              "title": "$EMOJI $TEXT",
+              "description": "**$ISSUE_TITLE**",
+              "color": $COLOR,
+              "fields": [
+                {"name": "Type", "value": "$TYPE", "inline": true},
+                {"name": "Category", "value": "$CATEGORY", "inline": true},
+                {"name": "Shared by", "value": "$ISSUE_USER", "inline": true},
+                {"name": "Join Link", "value": "$SHARE_LINK", "inline": false}
+              ],
+              "url": "$ISSUE_URL",
+              "footer": {"text": "Arctic Joiner • Arctic-Dex/arctic-dex.github.io"}
+            }]
+          }
+          EOF
+          )
+
+          curl -H "Content-Type: application/json" -d "$PAYLOAD" "$DISCORD_WEBHOOK_URL"
