@@ -461,12 +461,24 @@
     const placeId = getParams().get('placeId');
     const instanceId = getParams().get('gameInstanceId');
     const launchData = getParams().get('launchData');
-    const privateCode = getParams().get('privateCode');
+    const privateCode = normalizePrivateCode(getParams().get('privateCode') || getParams().get('linkCode'));
     const placeLabel = byId('place-label');
     const description = byId('invite-description');
     const openWeb = byId('open-web');
-    const openRoblox = byId('open-roblox');
-    const copyLink = byId('copy-link');
+    const openRoblox = byId('open-app');
+    const openArctic = byId('open-arctic');
+    const placeValue = byId('place-id');
+    const jobValue = byId('job-id');
+    const autoJoinCheckbox = byId('auto-join-toggle');
+    const deepLink = privateCode
+      ? buildPrivateLink(placeId || '', privateCode)
+      : buildLaunchDataLink(placeId || '', launchData || '', instanceId || '');
+    const webLink = privateCode
+      ? (placeId ? buildGamePrivateWebLink(placeId, privateCode) : buildPrivateWebLink(privateCode))
+      : buildLaunchDataWebLink(placeId || '', launchData || '', instanceId || '');
+
+    if (placeValue) placeValue.textContent = placeId || 'Not provided';
+    if (jobValue) jobValue.textContent = instanceId || 'Not provided';
     if (placeId) {
       firstOk(['https://apis.roproxy.com/universes/v1/places/' + placeId + '/universe',
           'https://api.allorigins.win/raw?url=' + encodeURIComponent('https://apis.roblox.com/universes/v1/places/' + placeId + '/universe')])
@@ -489,7 +501,7 @@
         })
         .catch(function () {});
     }
-    if (openWeb) openWeb.href = buildLaunchDataWebLink(placeId || '', launchData || '', instanceId || '');
+    if (openWeb) openWeb.href = webLink;
     if (description) {
       description.textContent = privateCode
         ? 'Tap the button below to open Roblox for this private server. If Roblox does not launch, use the fallback web button.'
@@ -499,44 +511,110 @@
             ? 'Tap the button below to open the Roblox app for this exact server. If Roblox does not launch, use the fallback web button.'
             : 'Tap the button below to open this place in Roblox.';
     }
-    if (openRoblox) {
-      const deepLink = privateCode
-        ? buildPrivateLink(placeId || '', privateCode)
-        : buildLaunchDataLink(placeId || '', launchData || '', instanceId || '');
-      openRoblox.href = deepLink || buildPlaceLink(placeId || '');
-    }
-    if (copyLink) {
-      const url = privateCode
-        ? buildGamePrivateWebLink(placeId || '', privateCode)
-        : buildLaunchDataWebLink(placeId || '', launchData || '', instanceId || '');
-      copyLink.addEventListener('click', function () { copyText(url, 'Join link copied.'); });
+    if (openRoblox) openRoblox.addEventListener('click', function () {
+      window.location.href = deepLink || buildPlaceLink(placeId || '');
+    });
+    if (openArctic) openArctic.addEventListener('click', function () {
+      if (deepLink) window.location.href = deepLink.replace(/^roblox:\/\//i, 'arcticjoiner://');
+    });
+    if (autoJoinCheckbox) {
+      autoJoinCheckbox.checked = loadAutoJoinPref();
+      autoJoinCheckbox.addEventListener('change', function () {
+        saveAutoJoinPref(autoJoinCheckbox.checked);
+      });
+      if (autoJoinCheckbox.checked && deepLink) window.location.href = deepLink;
     }
   }
 
   function initMenuPage() {
     const linkInput = byId('inviteLink');
-    const placeInput = byId('place');
-    const instanceInput = byId('instance');
+    const placeInput = byId('placeId');
+    const instanceInput = byId('gameInstanceId');
     const launchDataInput = byId('launchData');
-    const privateInput = byId('private-code');
-    const privateGameLinkInput = byId('private-game-link');
-    const launchButton = byId('join');
+    const privateInput = byId('privateCode');
+    const privateGameLinkInput = byId('privateGameLink');
+    const launchButton = byId('launch-invite');
     const copyLinkButton = byId('copy-link');
     const copyRobloxButton = byId('copy-roblox-link');
     const viewGameButton = byId('view-game');
-    const publicRadio = byId('joinType-public');
-    const privateRadio = byId('joinType-private');
+    const advancedToggle = byId('advanced-toggle');
+    const advancedPanel = byId('advanced-panel');
+    const generatedLink = byId('generated-link');
+    const publicRadio = document.querySelector('input[name="joinType"][value="public"]');
+    const privateRadio = document.querySelector('input[name="joinType"][value="private"]');
     const publicFields = byId('public-fields');
     const privateFields = byId('private-fields');
     const autoJoinCheckbox = byId('auto-join-toggle');
 
+    function isPrivateMode() {
+      return Boolean(privateRadio && privateRadio.checked);
+    }
+
     function toggleMode() {
-      const isPrivate = privateRadio && privateRadio.checked;
+      const isPrivate = isPrivateMode();
       if (publicFields) publicFields.style.display = isPrivate ? 'none' : 'block';
       if (privateFields) privateFields.style.display = isPrivate ? 'block' : 'none';
       if (launchButton) {
         launchButton.textContent = isPrivate ? 'Join Private Server' : 'Join Server';
       }
+    }
+
+    function getJoinData() {
+      if (isPrivateMode()) {
+        const rawCode = privateInput && privateInput.value;
+        const privateGameLink = privateGameLinkInput && privateGameLinkInput.value;
+        const parsedLink = privateGameLink ? parseInviteLikeInput(privateGameLink) : null;
+        const parsedCode = rawCode ? parseInviteLikeInput(rawCode) : null;
+        const privateCode = normalizePrivateCode(rawCode) || (parsedLink && parsedLink.privateCode) ||
+          (parsedCode && parsedCode.privateCode);
+        const parsedPrivateLink = parsedLink || parsedCode;
+        const placeId = parsedPrivateLink && parsedPrivateLink.isShareLink
+          ? ''
+          : normalizePlaceId(placeInput && placeInput.value) ||
+            (parsedLink && parsedLink.placeId) || (parsedCode && parsedCode.placeId) || '';
+        if (!privateCode) return null;
+        return { placeId: placeId, privateCode: privateCode };
+      }
+
+      const placeId = normalizePlaceId(placeInput && placeInput.value);
+      if (!placeId) return null;
+      return {
+        placeId: placeId,
+        instanceId: normalizeInstanceId(instanceInput && instanceInput.value),
+        launchData: normalizeLaunchData(launchDataInput && launchDataInput.value)
+      };
+    }
+
+    function makeDeepLink(data) {
+      if (!data) return '';
+      return data.privateCode
+        ? buildPrivateLink(data.placeId, data.privateCode)
+        : buildLaunchDataLink(data.placeId, data.launchData, data.instanceId);
+    }
+
+    function makeWebLink(data) {
+      if (!data) return '';
+      if (data.privateCode) {
+        return data.placeId
+          ? buildGamePrivateWebLink(data.placeId, data.privateCode)
+          : buildPrivateWebLink(data.privateCode);
+      }
+      return buildLaunchDataWebLink(data.placeId, data.launchData, data.instanceId);
+    }
+
+    function makeInvitePageLink(data) {
+      if (!data) return '';
+      const url = new URL('../invite/', window.location.href);
+      if (data.placeId) url.searchParams.set('placeId', data.placeId);
+      if (data.privateCode) url.searchParams.set('privateCode', data.privateCode);
+      if (data.instanceId) url.searchParams.set('gameInstanceId', data.instanceId);
+      if (data.launchData) url.searchParams.set('launchData', data.launchData);
+      return url.toString();
+    }
+
+    function updateGeneratedLink() {
+      const link = makeInvitePageLink(getJoinData());
+      if (generatedLink) generatedLink.textContent = link || 'Paste a link above — everything else is automatic.';
     }
 
     if (linkInput) {
@@ -549,7 +627,7 @@
           if (privateRadio) privateRadio.checked = true;
           if (privateInput) privateInput.value = parsed.privateCode;
           if (privateGameLinkInput) privateGameLinkInput.value = raw;
-          if (placeInput) placeInput.value = parsed.isShareLink ? '' : parsed.placeId;
+          if (placeInput) placeInput.value = parsed.isShareLink ? '' : (parsed.placeId || '');
           if (instanceInput) instanceInput.value = '';
           if (launchDataInput) launchDataInput.value = '';
         } else {
@@ -561,84 +639,67 @@
           if (launchDataInput) launchDataInput.value = parsed.launchData;
         }
         toggleMode();
+        updateGeneratedLink();
       });
     }
 
-    if (publicRadio) publicRadio.addEventListener('change', toggleMode);
-    if (privateRadio) privateRadio.addEventListener('change', toggleMode);
+    [placeInput, instanceInput, launchDataInput, privateInput, privateGameLinkInput].forEach(function (input) {
+      if (input) input.addEventListener('input', updateGeneratedLink);
+    });
+    if (publicRadio) publicRadio.addEventListener('change', function () { toggleMode(); updateGeneratedLink(); });
+    if (privateRadio) privateRadio.addEventListener('change', function () { toggleMode(); updateGeneratedLink(); });
+    if (advancedToggle && advancedPanel) {
+      advancedToggle.addEventListener('click', function () {
+        const isHidden = advancedPanel.classList.toggle('hidden');
+        advancedToggle.textContent = isHidden ? 'Advanced' : 'Hide Advanced';
+      });
+    }
     toggleMode();
 
-    launchButton && launchButton.addEventListener('click', function () {
-      const url = makeUrl();
-      if (!url) return;
-      if (autoJoinCheckbox && autoJoinCheckbox.checked) {
-        const deepLink = buildDirectDeepLink();
-        if (deepLink) {
-          window.location.href = deepLink;
-          return;
-        }
+    if (launchButton) launchButton.addEventListener('click', function () {
+      const data = getJoinData();
+      const url = makeInvitePageLink(data);
+      if (!url) {
+        setStatus('Enter a valid place ID or Roblox join link first.', 'error');
+        return;
       }
-      window.location.href = url;
+      window.location.href = autoJoinCheckbox && autoJoinCheckbox.checked
+        ? makeDeepLink(data)
+        : url;
     });
 
-    viewGameButton && viewGameButton.addEventListener('click', function () {
-      const viewUrl = makeViewUrl();
-      if (viewUrl) {
-        window.open(viewUrl, '_blank', 'noopener');
+    if (viewGameButton) viewGameButton.addEventListener('click', function () {
+      const data = getJoinData();
+      if (!data) {
+        setStatus('Enter a valid place ID or Roblox join link first.', 'error');
+        return;
       }
+      window.open(makeWebLink(data), '_blank', 'noopener');
     });
 
-    copyLinkButton && copyLinkButton.addEventListener('click', function () {
-      const url = makeUrl();
+    if (copyLinkButton) copyLinkButton.addEventListener('click', function () {
+      const url = makeInvitePageLink(getJoinData());
       if (url) copyText(url, 'Join link copied.');
+      else setStatus('Enter a valid place ID or Roblox join link first.', 'error');
     });
 
-    copyRobloxButton && copyRobloxButton.addEventListener('click', function () {
-      const deepLink = buildDirectDeepLink();
+    if (copyRobloxButton) copyRobloxButton.addEventListener('click', function () {
+      const deepLink = makeDeepLink(getJoinData());
       if (deepLink) copyText(deepLink, 'roblox:// deep link copied.');
+      else setStatus('Enter a valid place ID or Roblox join link first.', 'error');
     });
 
-    const autoJoinCheckbox2 = byId('auto-join-toggle');
-    if (autoJoinCheckbox2) {
-      autoJoinCheckbox2.checked = loadAutoJoinPref();
-      autoJoinCheckbox2.addEventListener('change', function () {
-        saveAutoJoinPref(autoJoinCheckbox2.checked);
-        setStatus(autoJoinCheckbox2.checked
+    if (autoJoinCheckbox) {
+      autoJoinCheckbox.checked = loadAutoJoinPref();
+      autoJoinCheckbox.addEventListener('change', function () {
+        saveAutoJoinPref(autoJoinCheckbox.checked);
+        setStatus(autoJoinCheckbox.checked
           ? 'Auto-Join is ON: pressing Join Server opens Roblox instantly.'
           : 'Auto-Join is OFF: Join Server shows the App/Browser choice page.');
       });
     }
 
-    function loadAutoJoinPref() {
-      try { return localStorage.getItem('arctic-auto-join') === '1'; } catch (_) { return false; }
-    }
-    function saveAutoJoinPref(enabled) {
-      try { localStorage.setItem('arctic-auto-join', enabled ? '1' : '0'); } catch (_) {}
-    }
-
-    function buildDirectDeepLink() {
-      const placeInput2 = byId('place');
-      const instanceInput2 = byId('instance');
-      const launchDataInput2 = byId('launchData');
-      const privateInput2 = byId('private-code');
-      const privateGameLinkInput2 = byId('private-game-link');
-      const mode = byId('joinType-public').checked ? 'public' : 'private';
-      if (mode === 'public') {
-        const placeId = normalizePlaceId(placeInput2 && placeInput2.value);
-        if (!placeId) return '';
-        return buildLaunchDataLink(placeId, normalizeLaunchData(launchDataInput2 && launchDataInput2.value), normalizeInstanceId(instanceInput2 && instanceInput2.value));
-      }
-      const privateCode = normalizePrivateCode(privateInput2 && privateInput2.value);
-      const gameLink = privateGameLinkInput2 && privateGameLinkInput2.value;
-      if (!privateCode && !gameLink) return '';
-      const parsedLink = gameLink ? parseInviteLikeInput(gameLink) : null;
-      const placeId = placeInput2 && placeInput2.value ? normalizePlaceId(placeInput2.value) : (parsedLink && parsedLink.placeId || '');
-      if (!placeId) return '';
-      return buildPrivateLink(placeId, privateCode);
-    }
-
-    refresh();
-    function refresh() {}
+    updateGeneratedLink();
   }
 
   function initServersPage() {
@@ -651,6 +712,13 @@
 
   function initChangelogsPage() {
     // Changelogs are static.
+  }
+
+  function loadAutoJoinPref() {
+    try { return localStorage.getItem('arctic-auto-join') === '1'; } catch (_) { return false; }
+  }
+  function saveAutoJoinPref(enabled) {
+    try { localStorage.setItem('arctic-auto-join', enabled ? '1' : '0'); } catch (_) {}
   }
 
   // ── Private Servers page (GitHub-backed) ──

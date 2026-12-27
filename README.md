@@ -8,6 +8,7 @@ Static GitHub Pages join helper for Roblox public servers and private server lin
   - `placeId`
   - optional `gameInstanceId`
   - optional `launchData` (from `games/start` links)
+- Roblox app links such as `roblox://experiences/start?placeId=...&gameInstanceId=...` can be pasted into `/menu`; the Windows app also accepts raw `roblox://` links.
 - `games/start` deep-launch links like `https://www.roblox.com/games/start?placeId=...&launchData=...`
 - Private server join links using:
   - Roblox share links like `https://www.roblox.com/share?code=...&type=Server`
